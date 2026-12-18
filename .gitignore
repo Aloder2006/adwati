@@ -1,0 +1,4 @@
+# Fonts are embedded in css/fonts.css for a fully self-contained static deploy.
+fonts/*.woff2
+.DS_Store
+.vercel
