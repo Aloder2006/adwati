@@ -25,19 +25,17 @@ const numF=(label,val)=>{const n=H.number(label,val);return{el:n,get:()=>H.numVa
 const named=(key,item)=>{item.key=key;return item;};
 function controls(...items){return()=>({els:items.map(i=>i.el),get:()=>Object.fromEntries(items.map(i=>[i.key,i.get()]))});}
 const enc=new TextEncoder(),dec=new TextDecoder();
-const bytesToB64=b=>btoa(String.fromCharCode(...b));
-const b64ToBytes=s=>Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0));
-const b64urlDecode=s=>{s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';return dec.decode(b64ToBytes(s));};
-const parseJSON=s=>{try{return JSON.parse(s);}catch(e){throw new Error('JSON غير صالح: '+e.message);}};
+const parseJSONInfo=s=>Core.parseJSON(s,{detectDuplicates:true});
+const parseJSON=s=>parseJSONInfo(s).value;
 const JSON_SAMPLE='{"name":"Ahmed","age":25,"skills":["Node.js","SQL"],"address":{"city":"Mansoura","zip":"35511"},"active":true}';
 const JSON_ARR='[{"id":1,"name":"Ahmed","score":90},{"id":2,"name":"Sara","score":85},{"id":3,"name":"Omar","score":77}]';
 const TOOLS={};
 
 /* ============ encoders / converters ============ */
 TOOLS['base64']=root=>tool(root,{label:'النص (هيتشفر Base64)',sample:'Hello, عالم! ',
-  run:s=>bytesToB64(enc.encode(s))});
+  run:s=>Core.encoding.textToBase64(s)});
 TOOLS['base64-decode']=root=>tool(root,{label:'Base64 (هيتفك)',sample:'SGVsbG8sIOS5hNin2YTZhSEg8J+Riw==',
-  run:s=>dec.decode(b64ToBytes(s.trim()))});
+  run:s=>Core.encoding.base64ToText(s.trim())});
 const B32='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 TOOLS['base32-encoder']=root=>{
   const mode=named('mode',sel('الاتجاه',[['enc','تشفير Base32'],['dec','فك Base32']]));
@@ -51,32 +49,41 @@ TOOLS['base32-encoder']=root=>{
       val=(val<<5)|i;bits+=5;if(bits>=8){bytes.push((val>>>(bits-8))&255);bits-=8;}}
     return dec.decode(new Uint8Array(bytes));}});
 };
-const byteConv=(toByte,fromByte,label,sample)=>root=>{
+const byteConv=(toByte,fromByte,label,sample,tokenRe)=>root=>{
   const mode=named('mode',sel('الاتجاه',[['enc','نص ← '+label],['dec',label+' ← نص']]));
   tool(root,{sample,controls:controls(mode),run:(s,v)=>v.mode==='enc'
     ?[...enc.encode(s)].map(toByte).join(' ')
-    :dec.decode(new Uint8Array(s.trim().split(/[\s,]+/).filter(Boolean).map(fromByte)))});
+    :dec.decode(new Uint8Array(s.trim().split(/[\s,]+/).filter(Boolean).map(x=>{
+      if(!tokenRe.test(x))throw new Core.ToolError('PARSE_ERROR',label+' غير صالح: '+x);
+      const n=fromByte(x);
+      if(n>255)throw new Core.ToolError('PARSE_ERROR',label+' أكبر من بايت واحد (255): '+x);
+      return n;})))});
 };
-TOOLS['binary-converter']=byteConv(b=>b.toString(2).padStart(8,'0'),x=>parseInt(x,2),'Binary','Hi');
-TOOLS['octal-converter']=byteConv(b=>b.toString(8).padStart(3,'0'),x=>parseInt(x,8),'Octal','Hi');
+TOOLS['binary-converter']=byteConv(b=>b.toString(2).padStart(8,'0'),x=>parseInt(x,2),'Binary','Hi',/^[01]+$/);
+TOOLS['octal-converter']=byteConv(b=>b.toString(8).padStart(3,'0'),x=>parseInt(x,8),'Octal','Hi',/^[0-7]+$/);
 TOOLS['hex-encoder']=root=>{
   const sep=named('sep',sel('الفاصل',[['','من غير فاصل'],[' ','مسافة'],[':','نقطتين :'],['\\x','\\x']]));
   tool(root,{sample:'Hello عالم',controls:controls(sep),run:(s,v)=>{
-    const parts=[...enc.encode(s)].map(b=>b.toString(16).padStart(2,'0'));
+    const parts=Core.encoding.textToHex(s).match(/../g)||[];
     return v.sep==='\\x'?parts.map(p=>'\\x'+p).join(''):parts.join(v.sep);}});
 };
 TOOLS['hex-decoder']=root=>tool(root,{sample:'48 65 6c 6c 6f',run:s=>{
-  const clean=s.replace(/0x|\\x/gi,'').replace(/[^0-9a-f]/gi,'');
-  if(clean.length%2)throw new Error('عدد أرقام الـ Hex لازم يكون زوجي');
-  const bytes=[];for(let i=0;i<clean.length;i+=2)bytes.push(parseInt(clean.substr(i,2),16));
-  return dec.decode(new Uint8Array(bytes));}});
+  const clean=s.replace(/0x|\\x/gi,'').replace(/[\s,;:]/g,'');
+  if(/[^0-9a-f]/i.test(clean))
+    throw new Core.ToolError('PARSE_ERROR','Hex غير صالح: فيه حروف خارج 0-9 و a-f');
+  return Core.encoding.hexToText(clean);}});
 TOOLS['ascii-converter']=root=>{
   const mode=named('mode',sel('الاتجاه',[['enc','نص ← أكواد ASCII'],['dec','أكواد ← نص']]));
   const base=named('base',sel('النظام',[['10','عشري'],['16','Hex'],['2','ثنائي']]));
   tool(root,{sample:'Hello!',controls:controls(mode,base),run:(s,v)=>{
     const b=+v.base;
     if(v.mode==='enc')return [...s].map(ch=>ch.codePointAt(0).toString(b)).join(' ');
-    return s.trim().split(/[\s,]+/).filter(Boolean).map(x=>String.fromCodePoint(parseInt(x,b))).join('');}});
+    return s.trim().split(/[\s,]+/).filter(Boolean).map(x=>{
+      const ok=b===16?/^[0-9a-f]+$/i:b===2?/^[01]+$/:/^\d+$/;
+      const n=parseInt(x,b);
+      if(!ok.test(x)||n>0x10FFFF)
+        throw new Core.ToolError('PARSE_ERROR','كود غير صالح في النظام '+b+': '+x);
+      return String.fromCodePoint(n);}).join('');}});
 };
 TOOLS['ascii-table']=root=>{
   const q=named('q',txt('ابحث (رقم أو حرف أو اسم)','','مثال: 65 أو A أو newline'));
@@ -93,8 +100,16 @@ TOOLS['ascii-table']=root=>{
 TOOLS['number-base-converter']=root=>{
   const from=named('from',sel('نظام الإدخال',[['10','عشري 10'],['2','ثنائي 2'],['8','ثماني 8'],['16','Hex 16']]));
   tool(root,{sample:'255',controls:controls(from),run:(s,v)=>{
-    const t=s.trim().replace(/^0[xbo]/i,'');if(!t)throw new Error('اكتب رقم');
-    const n=parseInt(t,+v.from);if(isNaN(n))throw new Error('رقم غير صالح في النظام ده');
+    const base=+v.from;
+    let t=s.trim();const neg=t.startsWith('-');if(neg||t.startsWith('+'))t=t.slice(1);
+    t=t.replace(/^0[xbo]/i,'');
+    if(!t)throw new Core.ToolError('INVALID_INPUT','اكتب رقم');
+    let n=0n;
+    for(const ch of t){const d=parseInt(ch,36);
+      if(isNaN(d)||d>=base)
+        throw new Core.ToolError('PARSE_ERROR','رقم غير صالح في النظام '+base+': '+s.trim());
+      n=n*BigInt(base)+BigInt(d);}
+    if(neg)n=-n;
     return 'عشري (10): '+n+'\nثنائي (2): '+n.toString(2)+'\nثماني (8): '+n.toString(8)+
       '\nHex (16): '+n.toString(16).toUpperCase()+'\nBase36: '+n.toString(36).toUpperCase();}});
 };
@@ -109,13 +124,13 @@ TOOLS['unicode-converter']=root=>{
         .replace(/\\u([0-9a-f]{4})/gi,(m,h)=>String.fromCharCode(parseInt(h,16)));
       case 'cp':return [...s].map(ch=>ch+'  U+'+ch.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')).join('\n');
       case 'html':return [...s].map(ch=>{const c=ch.codePointAt(0);return c>127?'&#x'+c.toString(16)+';':ch;}).join('');
-      case 'utf8':return [...enc.encode(s)].map(b=>b.toString(16).padStart(2,'0')).join(' ');
+      case 'utf8':return (Core.encoding.textToHex(s).match(/../g)||[]).join(' ');
     }}});
 };
 TOOLS['unicode-inspector']=root=>tool(root,{sample:'Aéم',run:s=>{
   const rows=[...s].map(ch=>{const c=ch.codePointAt(0);
     return '<tr><td style="font-size:20px">'+H.esc(ch)+'</td><td>U+'+c.toString(16).toUpperCase().padStart(4,'0')+
-      '</td><td>'+c+'</td><td>'+[...enc.encode(ch)].map(b=>b.toString(16).padStart(2,'0')).join(' ')+
+      '</td><td>'+c+'</td><td>'+(Core.encoding.textToHex(ch).match(/../g)||[]).join(' ')+
       '</td><td>'+(c<128?'ASCII':c<0x800?'Latin/Arabic range':c<0x10000?'BMP':'Astral/Emoji')+'</td></tr>';}).join('');
   return{text:[...s].map(ch=>ch+' U+'+ch.codePointAt(0).toString(16).toUpperCase()).join('\n'),
     html:'<table><tr><th>الحرف</th><th>Code Point</th><th>عشري</th><th>UTF-8</th><th>النطاق</th></tr>'+rows+'</table>'+
@@ -132,8 +147,7 @@ TOOLS['code-point-converter']=root=>{
 TOOLS['html-entities']=root=>{
   const mode=named('mode',sel('الاتجاه',[['enc','تشفير <>&"\''],['dec','فك التشفير']]));
   tool(root,{sample:'<a href="x?a=1&b=2">\'نص\'</a>',controls:controls(mode),run:(s,v)=>{
-    if(v.mode==='enc')return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    if(v.mode==='enc')return Core.encoding.htmlEscape(s);
     const t=document.createElement('textarea');t.innerHTML=s;return t.value;}});
 };
 TOOLS['html-decode']=TOOLS['html-entities'];
@@ -148,7 +162,7 @@ TOOLS['regex-escape']=root=>tool(root,{sample:'price: $10.00 (50% off) [today]*'
   run:s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')});
 TOOLS['json-escape']=root=>tool(root,{sample:'سطر أول\nسطر "تاني"\tتاب',run:s=>JSON.stringify(s).slice(1,-1)});
 TOOLS['json-unescape']=root=>tool(root,{sample:'\\u0645\\u0631\\u062d\\u0628\\u0627 \\"hi\\"\\nسطر جديد',
-  run:s=>JSON.parse('"'+s.replace(/"/g,'\\"').replace(/\\\\"/g,'\\"')+'"')});
+  run:s=>parseJSON('"'+s.replace(/"/g,'\\"').replace(/\\\\"/g,'\\"')+'"')});
 
 /* ============ JSON suite ============ */
 const indentSel=()=>named('indent',sel('المسافة البادئة',[['2','مسافتين'],['4','4 مسافات'],['\t','تاب']]));
@@ -159,9 +173,12 @@ TOOLS['json-minifier']=root=>tool(root,{sample:JSON.stringify(JSON.parse(JSON_SA
   run:s=>{const o=parseJSON(s),min=JSON.stringify(o);
     return min+'\n\n— الحجم: '+s.length+' ← '+min.length+' حرف (وفّرت '+Math.round((1-min.length/s.length)*100)+'%)';}});
 TOOLS['json-validator']=root=>tool(root,{sample:JSON_SAMPLE,run:s=>{
-  try{const o=parseJSON(s);
-    const type=Array.isArray(o)?'مصفوفة ('+o.length+' عنصر)':typeof o;
-    return '✓ JSON صالح\nالنوع: '+type+'\nالحجم: '+new Blob([s]).size+' بايت';
+  try{const info=parseJSONInfo(s),o=info.value;
+    const type=Array.isArray(o)?'مصفوفة ('+o.length+' عنصر)':o===null?'null':typeof o;
+    return '✓ JSON صالح\nالنوع: '+type+'\nأقصى عمق تداخل: '+info.maxDepth+
+      '\nالحجم: '+Core.text.count(s).bytes+' بايت'+
+      (info.duplicateKeys.length
+        ?'\n⚠ مفاتيح مكررة (الأخير بيكسب): '+[...new Set(info.duplicateKeys)].join(', '):'');
   }catch(e){
     const m=e.message.match(/position (\d+)/);let ctx='';
     if(m){const p=+m[1];ctx='\nحول الموضع '+p+': …'+s.slice(Math.max(0,p-25),p)+'◀'+s.slice(p,p+25)+'…';}
@@ -185,12 +202,13 @@ TOOLS['json-studio']=root=>{
   const action=named('action',sel('العملية',[['format','تنسيق'],['minify','تصغير'],['sort','ترتيب المفاتيح'],
     ['validate','تحقق'],['flatten','تسطيح'],['keys','المفاتيح فقط']]));
   tool(root,{sample:JSON_SAMPLE,file:'data.json',controls:controls(action),run:(s,v)=>{
-    const o=parseJSON(s);
+    const info=parseJSONInfo(s),o=info.value;
     switch(v.action){
       case 'format':return JSON.stringify(o,null,2);
       case 'minify':return JSON.stringify(o);
       case 'sort':return JSON.stringify(sortKeys(o),null,2);
-      case 'validate':return '✓ صالح — '+(Array.isArray(o)?o.length+' عنصر':Object.keys(o||{}).length+' مفتاح');
+      case 'validate':return '✓ صالح — '+(Array.isArray(o)?o.length+' عنصر':Object.keys(o||{}).length+' مفتاح')+
+        (info.duplicateKeys.length?'\n⚠ مفاتيح مكررة: '+[...new Set(info.duplicateKeys)].join(', '):'');
       case 'flatten':return JSON.stringify(flatten(o),null,2);
       case 'keys':return Object.keys(o||{}).join('\n');
     }}});
@@ -229,7 +247,7 @@ TOOLS['json-diff']=root=>{
   const out=H.out();let result='';
   root.append(H.row(a,b),out,H.resultActions(()=>result,'diff.txt'));
   function diff(o1,o2,path,lines){
-    if(JSON.stringify(o1)===JSON.stringify(o2))return;
+    if(Core.compare.deepEqual(o1,o2))return;
     if(o1&&o2&&typeof o1==='object'&&typeof o2==='object'){
       for(const k of new Set([...Object.keys(o1),...Object.keys(o2)])){
         if(!(k in o1))lines.push('+ '+path+'.'+k+' = '+JSON.stringify(o2[k]));
@@ -240,7 +258,7 @@ TOOLS['json-diff']=root=>{
   }
   function run(){try{const lines=[];diff(parseJSON(H.val(a)),parseJSON(H.val(b)),'$',lines);
       result=lines.length?lines.join('\n'):'✓ متطابقين تمامًا';out.textContent=result;
-    }catch(e){out.innerHTML='<span class="err">'+H.esc(e.message)+'</span>';}}
+    }catch(e){result='';out.innerHTML='<span class="err">'+H.esc(e.userMessage||e.message)+'</span>';}}
   [a,b].forEach(f=>f.querySelector('textarea').addEventListener('input',run));run();
 };
 TOOLS['json-path']=root=>{
@@ -308,8 +326,6 @@ TOOLS['json-to-typescript']=root=>{
     tsType(target,cap(v.name||'Root'),defs);
     return defs.reverse().join('\n\n')+(Array.isArray(o)?'\n\ntype RootList = '+cap(v.name||'Root')+'[];':'');}});
 };
-const csvCell=v=>{const t=v===null||v===undefined?'':typeof v==='object'?JSON.stringify(v):String(v);
-  return /[",\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;};
 function rowsFromJSON(o){
   const arr=Array.isArray(o)?o:[o];
   const keys=[...new Set(arr.flatMap(r=>r&&typeof r==='object'?Object.keys(r):['value']))];
@@ -317,7 +333,10 @@ function rowsFromJSON(o){
 }
 TOOLS['json-to-csv']=root=>tool(root,{sample:JSON_ARR,file:'data.csv',run:s=>{
   const{keys,arr}=rowsFromJSON(parseJSON(s));
-  return[keys.join(','),...arr.map(r=>keys.map(k=>csvCell(r&&typeof r==='object'?r[k]:r)).join(','))].join('\n');}});
+  const rows=arr.map(r=>keys.map(k=>{
+    const val=r&&typeof r==='object'?r[k]:r;
+    return val!==null&&typeof val==='object'?JSON.stringify(val):val;}));
+  return Core.stringifyCSV(keys,rows);}});
 const sqlVal=v=>v===null||v===undefined?'NULL':typeof v==='number'||typeof v==='boolean'?(typeof v==='boolean'?(v?1:0):v)
   :"'"+String(typeof v==='object'?JSON.stringify(v):v).replace(/'/g,"''")+"'";
 function jsonToSql(o,table){
@@ -492,8 +511,10 @@ TOOLS['sql-insert-generator']=root=>{
   const table=named('table',txt('اسم الجدول','users'));
   tool(root,{sample:'id,name,age\n1,Ahmed,25\n2,Sara,22',label:'CSV (أول سطر = أسماء الأعمدة)',
     file:'insert.sql',controls:controls(table),run:(s,v)=>{
-      const lines=s.trim().split('\n').map(l=>l.split(',').map(x=>x.trim()));
-      const head=lines[0],rows=lines.slice(1);
+      const lines=Core.parseCSV(s,{headers:false}).rows
+        .filter(r=>!(r.length===1&&r[0]===''))
+        .map(l=>l.map(x=>x.trim()));
+      const head=lines[0]||[],rows=lines.slice(1);
       return rows.map(r=>'INSERT INTO '+(v.table||'users')+' ('+head.join(', ')+') VALUES ('+
         r.map(x=>/^-?\d+(\.\d+)?$/.test(x)?x:sqlVal(x)).join(', ')+');').join('\n');}});
 };
@@ -629,7 +650,8 @@ function jwtTool(root,inspect){
   tool(root,{sample:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkFobWVkIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDB9.signature',
     run:s=>{const parts=s.trim().split('.');
       if(parts.length!==3)throw new Error('JWT لازم يكون 3 أجزاء مفصولة بنقط');
-      const head=JSON.parse(b64urlDecode(parts[0])),pay=JSON.parse(b64urlDecode(parts[1]));
+      const head=parseJSON(Core.encoding.base64UrlToText(parts[0])),
+            pay=parseJSON(Core.encoding.base64UrlToText(parts[1]));
       let extra='';
       if(inspect){
         const claims={sub:'الموضوع (معرّف المستخدم)',iss:'المُصدِر',aud:'الجمهور',exp:'انتهاء الصلاحية',iat:'وقت الإصدار',nbf:'لا يصلح قبل',jti:'معرّف التوكن',name:'الاسم',email:'الإيميل',role:'الدور'};
@@ -976,7 +998,7 @@ TOOLS['curl-generator']=root=>requestBuilder(root,(m,url,h,b)=>
   (hasBody(m,b)?' \\\n  -d '+JSON.stringify(b):''));
 TOOLS['httpie-generator']=root=>requestBuilder(root,(m,url,h,b)=>{
   let cmd='http '+m+' '+url+Object.entries(h).map(([k,v])=>' '+k+':"'+v+'"').join('');
-  if(hasBody(m,b)){try{const o=JSON.parse(b);
+  if(hasBody(m,b)){try{const o=parseJSON(b);
     cmd+=' '+Object.entries(o).map(([k,v])=>typeof v==='number'||typeof v==='boolean'?k+':='+v:k+'='+JSON.stringify(v)).join(' ');
   }catch(e){cmd+=" <<< '"+b+"'";}}
   return cmd;});
@@ -991,7 +1013,7 @@ function parseCurl(cmd){
     else if(t==='-H'||t==='--header'){const h=clean[++i],j=h.indexOf(':');
       if(j>0)headers[h.slice(0,j).trim()]=h.slice(j+1).trim();}
     else if(['-d','--data','--data-raw','--data-binary'].includes(t)){body=clean[++i];if(method==='GET')method='POST';}
-    else if(t==='-u'||t==='--user')headers['Authorization']='Basic '+btoa(clean[++i]);
+    else if(t==='-u'||t==='--user')headers['Authorization']='Basic '+Core.encoding.textToBase64(clean[++i]);
     else if(t.startsWith('-'))continue;
     else if(!url)url=t;
   }
@@ -1032,7 +1054,7 @@ TOOLS['http-client']=root=>{
         const res=await fetch(H.val(url),{method:H.val(method),headers:hdrs,
           body:H.val(method)!=='GET'&&H.val(body).trim()?H.val(body):undefined});
         const text=await res.text();
-        let pretty=text;try{pretty=JSON.stringify(JSON.parse(text),null,2);}catch(e){}
+        let pretty=text;try{pretty=JSON.stringify(parseJSON(text),null,2);}catch(e){}
         result=res.status+' '+res.statusText+' — '+Math.round(performance.now()-t0)+'ms\n\n'+pretty;
         out.textContent=result;
       }catch(e){
@@ -1188,17 +1210,14 @@ TOOLS['diff-checker']=root=>{
   const out=H.out();let result='';
   root.append(H.row(a,b),out,H.resultActions(()=>result,'diff.txt'));
   function run(){
-    const A=H.val(a).split('\n'),B=H.val(b).split('\n'),n=A.length,m=B.length;
-    const dp=Array.from({length:n+1},()=>new Uint32Array(m+1));
-    for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)
-      dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
-    const lines=[];let i=0,j=0;
-    while(i<n&&j<m){if(A[i]===B[j])lines.push([' ',A[i++]]),j++;
-      else if(dp[i+1][j]>=dp[i][j+1])lines.push(['-',A[i++]]);
-      else lines.push(['+',B[j++]]);}
-    while(i<n)lines.push(['-',A[i++]]);while(j<m)lines.push(['+',B[j++]]);
+    let lines;
+    try{lines=Core.compare.diffLines(H.val(a),H.val(b))
+      .map(o=>[o.type==='add'?'+':o.type==='del'?'-':' ',o.text]);}
+    catch(e){result='';out.innerHTML='<span class="err">خطأ: '+H.esc(e.userMessage||e.message)+'</span>';return;}
     result=lines.map(([t,l])=>t+' '+l).join('\n');
-    out.innerHTML=lines.map(([t,l])=>'<div style="color:'+
+    const sim=(H.val(a).length+H.val(b).length<=4000)
+      ?'<div class="muted">تشابه: '+Math.round(Core.compare.similarity(H.val(a),H.val(b))*100)+'%</div>':'';
+    out.innerHTML=sim+lines.map(([t,l])=>'<div style="color:'+
       (t==='+'?'#7ee787':t==='-'?'#ff8a80':'#9db4c8')+
       ';direction:ltr;text-align:left;font-family:monospace">'+H.esc(t+' '+l)+'</div>').join('');
   }

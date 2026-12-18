@@ -51,20 +51,16 @@ TOOLS.forEach(t=>{
   const s=(t.slug+' '+t.title).toLowerCase();
   for(const[r,kw]of AR_SYN)if(r.test(s))extra+=' '+kw;
   t._q=norm(t.title+' '+t.slug+' '+t.cat+' '+(catAr[t.cat]||'')+' '+t.desc+' '+extra);
+  /* weighted fields for Core.search.rank; norm() above keeps the existing
+     Arabic synonyms + definite-article stripping, Core adds fuzzy ranking */
+  t._fields=[{text:norm(t.title),weight:3},{text:norm(t.slug),weight:2},{text:t._q,weight:1}];
 });
 function searchTools(q,limit){
   const nq=norm(q);if(!nq)return[];
-  const words=nq.split(' ');
-  const scored=[];
-  for(const t of TOOLS){
-    if(!words.every(w=>t._q.includes(w)))continue;
-    let s=0;const title=norm(t.title);
-    if(title===nq)s+=100;else if(title.startsWith(nq))s+=60;else if(title.includes(nq))s+=40;
-    if(norm(t.slug).includes(nq))s+=25;
-    scored.push([s,t]);
-  }
-  scored.sort((a,b)=>b[0]-a[0]);
-  return scored.slice(0,limit||30).map(x=>x[1]);
+  /* threshold 20 keeps every old substring match (min score 40) while
+     dropping weak trigram-only fuzzy noise from the full grid */
+  return Core.search.rank(nq,TOOLS,t=>t._fields,limit||30)
+    .filter(t=>Core.search.score(nq,t._fields)>=20);
 }
 
 /* ---------- chrome: header / footer / theme ---------- */

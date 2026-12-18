@@ -84,31 +84,25 @@ function fancyTool(styleName){
   return root=>tool(root,{sample:'Hello World 123',run:s=>STYLES[styleName](s)});
 }
 /* ---------- stats ---------- */
-const wordsOf=s=>s.trim()?s.trim().split(/\s+/):[];
+const wordsOf=s=>Core.text.words(s); /* Intl.Segmenter: punctuation/Arabic-aware, not whitespace split */
 const sentencesOf=s=>s.split(/[.!?؟…]+/).map(x=>x.trim()).filter(Boolean);
 const parasOf=s=>s.split(/\n\s*\n/).map(x=>x.trim()).filter(Boolean);
 function stats(s){
-  const w=wordsOf(s),sent=sentencesOf(s),par=parasOf(s);
+  const w=wordsOf(s),sent=sentencesOf(s),par=parasOf(s),cnt=Core.text.count(s);
   const freq={};w.forEach(x=>{const k=x.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');if(k)freq[k]=(freq[k]||0)+1;});
   const top=Object.entries(freq).sort((a,b)=>b[1]-a[1]).slice(0,10);
   return{w,sent,par,freq,top,
-    chars:s.length,charsNoSpace:s.replace(/\s/g,'').length,lines:s?s.split('\n').length:0,
+    chars:cnt.chars,charsNoSpace:cnt.charsNoSpaces,lines:cnt.lines,bytes:cnt.bytes,
     unique:Object.keys(freq).length,
     avgWord:w.length?(w.join('').length/w.length):0,
     longest:w.reduce((a,b)=>b.length>a.length?b:a,''),
     readMin:w.length/200,speakMin:w.length/130};
 }
 const statText=(pairs)=>pairs.map(([k,v])=>k+': '+v).join('\n');
-/* ---------- diff (LCS) ---------- */
+/* ---------- diff (Core Myers) ---------- */
 function diffLines(a,b){
-  const A=a.split('\n'),B=b.split('\n'),n=A.length,m=B.length;
-  const dp=Array.from({length:n+1},()=>new Uint32Array(m+1));
-  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
-  const out=[];let i=0,j=0;
-  while(i<n&&j<m){if(A[i]===B[j]){out.push([' ',A[i]]);i++;j++;}
-    else if(dp[i+1][j]>=dp[i][j+1]){out.push(['-',A[i]]);i++;}else{out.push(['+',B[j]]);j++;}}
-  while(i<n)out.push(['-',A[i++]]);while(j<m)out.push(['+',B[j++]]);
-  return out;
+  return Core.compare.diffLines(a,b)
+    .map(o=>[o.type==='add'?'+':o.type==='del'?'-':' ',o.text]);
 }
 function diffTool(root,md){
   const a=H.area(md?'النص الأصلي (Markdown)':'النص الأول','line one\nline two\nline three',true);
@@ -116,10 +110,15 @@ function diffTool(root,md){
   const out=H.out();let result='';
   root.append(H.row(a,b),out,H.resultActions(()=>result,'diff.txt'));
   function run(){
-    const d=diffLines(H.val(a),H.val(b));
+    let d;
+    try{d=diffLines(H.val(a),H.val(b));}
+    catch(e){result='';out.innerHTML='<span class="err">خطأ: '+H.esc(e.userMessage||e.message)+'</span>';return;}
     result=d.map(([t,l])=>t+' '+l).join('\n');
     const add=d.filter(x=>x[0]==='+').length,del=d.filter(x=>x[0]==='-').length;
-    out.innerHTML='<div class="muted">إضافات: '+add+' — حذف: '+del+'</div>'+d.map(([t,l])=>{
+    /* levenshtein similarity is O(n*m): only for reasonably sized texts */
+    const sim=(H.val(a).length+H.val(b).length<=4000)
+      ?' — تشابه: '+Math.round(Core.compare.similarity(H.val(a),H.val(b))*100)+'%':'';
+    out.innerHTML='<div class="muted">إضافات: '+add+' — حذف: '+del+sim+'</div>'+d.map(([t,l])=>{
       const c=t==='+'?'#7ee787':t==='-'?'#ff8a80':'#9db4c8';
       return '<div style="color:'+c+';direction:ltr;text-align:left;font-family:monospace">'+H.esc(t+' '+l)+'</div>';}).join('');
   }
@@ -177,7 +176,9 @@ function extractTool(re,sample,post){
       let found=s.match(re)||[];
       if(post)found=found.map(post);
       if(v.dedupe)found=[...new Set(found)];
-      if(v.sort)found.sort();
+      if(v.sort)found=found.some(x=>x.includes('\n'))
+        ?found.sort((a,b)=>new Intl.Collator('ar',{numeric:true,sensitivity:'base'}).compare(a,b))
+        :Core.text.sortLines(found.join('\n')).split('\n');
       return found.length?found.join('\n')+'\n\n— العدد: '+found.length:'مفيش نتائج.';
     }});
   };
@@ -186,8 +187,7 @@ function extractTool(re,sample,post){
 const MORSE={A:'.-',B:'-...',C:'-.-.',D:'-..',E:'.',F:'..-.',G:'--.',H:'....',I:'..',J:'.---',K:'-.-',L:'.-..',M:'--',N:'-.',O:'---',P:'.--.',Q:'--.-',R:'.-.',S:'...',T:'-',U:'..-',V:'...-',W:'.--',X:'-..-',Y:'-.--',Z:'--..',0:'-----',1:'.----',2:'..---',3:'...--',4:'....-',5:'.....',6:'-....',7:'--...',8:'---..',9:'----.','.':'.-.-.-',',':'--..--','?':'..--..','!':'-.-.--','/':'-..-.','(':'-.--.',')':'-.--.-','&':'.-...',':':'---...',';':'-.-.-.','=':'-...-','+':'.-.-.','-':'-....-','_':'..--.-','"':'.-..-.','$':'...-..-','@':'.--.-.'};
 const MORSE_REV=Object.fromEntries(Object.entries(MORSE).map(([k,v])=>[v,k]));
 const AR_LAT={'ا':'a','أ':'a','إ':'e','آ':'a','ب':'b','ت':'t','ث':'th','ج':'g','ح':'h','خ':'kh','د':'d','ذ':'z','ر':'r','ز':'z','س':'s','ش':'sh','ص':'s','ض':'d','ط':'t','ظ':'z','ع':'a','غ':'gh','ف':'f','ق':'q','ك':'k','ل':'l','م':'m','ن':'n','ه':'h','ة':'a','و':'o','ؤ':'o','ي':'y','ى':'a','ئ':'y','ء':'','َ':'','ُ':'','ِ':'','ّ':'','ْ':''};
-const slugify=(s,keepAr)=>s.toLowerCase().trim()
-  .replace(/[ً-ٟ]/g,'')
+const slugify=(s,keepAr)=>Core.normalize.arabicClean(s.toLowerCase().trim(),{diacritics:true})
   .split('').map(c=>keepAr?c:(AR_LAT[c]!==undefined?AR_LAT[c]:c)).join('')
   .replace(keepAr?/[^\p{L}\p{N}]+/gu:/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
 const LOREM='lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo consequat duis aute irure in reprehenderit voluptate velit esse cillum fugiat nulla pariatur excepteur sint occaecat cupidatat non proident sunt culpa qui officia deserunt mollit anim id est laborum'.split(' ');
@@ -233,11 +233,11 @@ TOOLS['word-counter']=root=>tool(root,{run:s=>{const t=stats(s);return statText(
   ['الجمل',t.sent.length],['الفقرات',t.par.length],['السطور',t.lines],
   ['كلمات فريدة',t.unique],['متوسط طول الكلمة',t.avgWord.toFixed(1)],
   ['أطول كلمة',t.longest||'—'],['وقت القراءة',Math.max(1,Math.round(t.readMin*60))+' ثانية']]);}});
-TOOLS['character-counter']=root=>tool(root,{run:s=>statText([
-  ['كل الحروف',s.length],['بدون مسافات',s.replace(/\s/g,'').length],
+TOOLS['character-counter']=root=>tool(root,{run:s=>{const c=Core.text.count(s);return statText([
+  ['كل الحروف',c.chars],['بدون مسافات',c.charsNoSpaces],
   ['حروف فقط', (s.match(/\p{L}/gu)||[]).length],['أرقام',(s.match(/\d/g)||[]).length],
-  ['مسافات',(s.match(/\s/g)||[]).length],['كلمات',wordsOf(s).length],
-  ['بايتات UTF-8',new Blob([s]).size]])});
+  ['مسافات',(s.match(/\s/g)||[]).length],['كلمات',c.words],
+  ['بايتات UTF-8',c.bytes]]);}});
 TOOLS['line-counter']=root=>tool(root,{run:s=>statText([
   ['السطور',s?s.split('\n').length:0],['سطور غير فارغة',s.split('\n').filter(l=>l.trim()).length],
   ['سطور فارغة',s.split('\n').filter(l=>!l.trim()).length],
@@ -286,8 +286,8 @@ TOOLS['sort-lines']=(()=>{const dir=named('dir',sel('الترتيب',[['asc','أ
   const ded=named('ded',chk('إزالة المكرر',false));
   return lineTool((lines,v)=>{let l=lines.filter(x=>x.trim()!=='');
     if(v.ded)l=[...new Set(l)];
-    if(v.dir==='asc')l.sort((a,b)=>a.localeCompare(b,'ar'));
-    else if(v.dir==='desc')l.sort((a,b)=>b.localeCompare(a,'ar'));
+    if(v.dir==='asc')l=l.length?Core.text.sortLines(l.join('\n')).split('\n'):l;
+    else if(v.dir==='desc')l=l.length?Core.text.sortLines(l.join('\n'),{desc:true}).split('\n'):l;
     else if(v.dir==='len')l.sort((a,b)=>a.length-b.length);
     else if(v.dir==='num')l.sort((a,b)=>(parseFloat(a)||0)-(parseFloat(b)||0));
     else l.reverse();
@@ -296,10 +296,15 @@ TOOLS['reverse-lines']=lineTool(l=>l.reverse().join('\n'));
 TOOLS['shuffle-lines']=lineTool(l=>{const a=l.filter(x=>x.trim());for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a.join('\n');});
 TOOLS['remove-duplicate-lines']=(()=>{const ci=named('ci',chk('تجاهل حالة الأحرف',true));
   const tr=named('tr',chk('تجاهل المسافات الطرفية',true));
-  return lineTool((l,v)=>{const seen=new Set(),out=[];let removed=0;
-    for(const line of l){let k=line;if(v.tr)k=k.trim();if(v.ci)k=k.toLowerCase();
-      if(seen.has(k)){removed++;continue;}seen.add(k);out.push(line);}
-    return out.join('\n')+'\n\n— اتشال '+removed+' سطر مكرر';},null,controls(ci,tr));})();
+  return lineTool((l,v,s)=>{
+    /* Core modes: caseInsensitive also trims; keep the exact ci-without-trim combo local (still O(n) Set) */
+    if(v.ci&&!v.tr){const seen=new Set(),out=[];let removed=0;
+      for(const line of l){const k=line.toLowerCase();
+        if(seen.has(k)){removed++;continue;}seen.add(k);out.push(line);}
+      return out.join('\n')+'\n\n— اتشال '+removed+' سطر مكرر';}
+    const out=Core.text.dedupeLines(s,{mode:v.ci?'caseInsensitive':v.tr?'trimmed':undefined});
+    const removed=l.length-out.split('\n').length;
+    return out+'\n\n— اتشال '+removed+' سطر مكرر';},null,controls(ci,tr));})();
 TOOLS['remove-empty-lines']=lineTool(l=>l.filter(x=>x.trim()!=='').join('\n'));
 TOOLS['trim-whitespace']=lineTool(l=>l.map(x=>x.trim()).join('\n').trim());
 TOOLS['remove-extra-spaces']=root=>tool(root,{sample:'نص   فيه    مسافات   كتير\n\n\n\nوسطور فاضية كتير',
@@ -333,11 +338,22 @@ TOOLS['find-replace']=root=>{
   const whole=named('whole',chk('كلمة كاملة',false));
   tool(root,{controls:controls(find,repl,regex,ci,whole),run:(s,v)=>{
     if(!v.find)return s;
-    let pat=v.regex?v.find:v.find.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-    if(v.whole)pat='\\b'+pat+'\\b';
-    const re=new RegExp(pat,'g'+(v.ci?'i':''));
-    const count=(s.match(re)||[]).length;
-    return s.replace(re,v.repl)+'\n\n— تم استبدال '+count+' مرة';
+    const esc=v.find.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    let count,out;
+    if(!v.regex&&!v.whole){
+      count=v.ci?(s.match(new RegExp(esc,'gi'))||[]).length:s.split(v.find).length-1;
+      out=Core.text.replace(s,v.find,v.repl,{caseSensitive:!v.ci});
+    }else{
+      let pat=v.regex?v.find:esc;
+      if(v.whole)pat='\\b'+pat+'\\b';
+      const flags='g'+(v.ci?'i':'');
+      let re;
+      try{re=new RegExp(pat,flags);}
+      catch(e){throw new Core.ToolError('PARSE_ERROR','تعبير نمطي غير صالح: '+e.message);}
+      count=(s.match(re)||[]).length;
+      out=Core.text.replace(s,pat,v.repl,{regex:true,flags});
+    }
+    return out+'\n\n— تم استبدال '+count+' مرة';
   }});
 };
 TOOLS['duplicate-word-finder']=root=>tool(root,{sample:'the cat and the dog and the bird and cat',
@@ -430,7 +446,7 @@ TOOLS['thread-splitter']=root=>{
   const limit=named('limit',numF('حد الحروف لكل جزء',280));
   const numbered=named('numbered',chk('ترقيم الأجزاء (1/n)',true));
   tool(root,{sample:Array(4).fill(SAMPLE).join(' '),controls:controls(limit,numbered),run:(s,v)=>{
-    const lim=Math.max(30,v.limit||280),words=wordsOf(s),parts=[];let cur='';
+    const lim=Math.max(30,v.limit||280),words=s.trim()?s.trim().split(/\s+/):[],parts=[];let cur='';
     for(const w of words){if((cur+' '+w).trim().length>lim-8&&cur){parts.push(cur.trim());cur=w;}else cur+=' '+w;}
     if(cur.trim())parts.push(cur.trim());
     return parts.map((p,i)=>(v.numbered?'('+(i+1)+'/'+parts.length+') ':'')+p).join('\n\n———\n\n')+

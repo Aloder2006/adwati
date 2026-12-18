@@ -7,7 +7,8 @@ const pct=n=>isFinite(n)?N(n,4)+'%':'—';
 const big=(v,label='')=>`<div class="big-num">${v}</div>${label?`<div class="muted">${label}</div>`:''}`;
 const kv=rows=>rows.map(r=>`<div style="display:flex;justify-content:space-between;gap:14px;padding:5px 0;border-bottom:1px solid var(--border)"><span style="color:var(--text-2)">${r[0]}</span><b dir="ltr" style="color:var(--text);text-align:left">${r[1]}</b></div>`).join('');
 const today=()=>new Date().toISOString().slice(0,10);
-const parseNums=s=>String(s).split(/[\s,;]+/).map(Number).filter(x=>isFinite(x));
+const parseNums=s=>String(s).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+  .split(/[\s,;،]+/).filter(t=>t!=='').map(Number).filter(x=>isFinite(x));
 const gcd2=(a,b)=>b?gcd2(b,a%b):Math.abs(a);
 
 /* ---------- generic instant-form framework ----------
@@ -98,6 +99,7 @@ function enWords(n){n=Math.floor(Math.abs(n));if(n===0)return'zero';
 const SPECS={
 'add-days':{f:[['d','التاريخ'],['n','عدد الأيام (سالب للطرح)',30],['k','تخطّي عطلات نهاية الأسبوع',false]],
   run([d,days,skip]){let dt=new Date(d+'T12:00:00');if(isNaN(dt))return'اختر تاريخًا';
+    if(Math.abs(days)>365000)return'المدى كبير زيادة (الحد 1000 سنة)';
     if(skip){let left=Math.abs(days),step=days<0?-1:1;
       while(left>0){dt.setDate(dt.getDate()+step);if(dt.getDay()!==5&&dt.getDay()!==6)left--;}}
     else dt.setDate(dt.getDate()+days);
@@ -113,7 +115,8 @@ const SPECS={
     return big(`${y} سنة و${m} شهر و${d} يوم`)+kv([['إجمالي الأيام',N(days,0)],['إجمالي الأسابيع',N(days/7,1)],['إجمالي الساعات',N(days*24,0)],['عيد الميلاد الجاي',next.toLocaleDateString('ar-EG')+' (بعد '+Math.ceil((next-T)/864e5)+' يوم)']]);}},
 'amount-in-words':{f:[['n','المبلغ',1250.75],['s','العملة','جنيه',[['جنيه','جنيه مصري'],['دولار','دولار'],['ريال','ريال'],['درهم','درهم'],['يورو','يورو']]]],
   run([amt,cur]){const sub={'جنيه':'قرش','دولار':'سنت','ريال':'هللة','درهم':'فلس','يورو':'سنت'}[cur];
-    const whole=Math.floor(Math.abs(amt)),frac=Math.round((Math.abs(amt)-whole)*100);
+    let whole=Math.floor(Math.abs(amt)),frac=Math.round((Math.abs(amt)-whole)*100);
+    if(frac===100){whole+=1;frac=0}
     let s=arWords(whole)+' '+cur; if(frac)s+=' و'+arWords(frac)+' '+sub;
     return big(esc(s),'فقط لا غير')+kv([['بالإنجليزية',esc(enWords(whole))+' '+cur]]);}},
 'number-to-words':{f:[['n','الرقم',1234567]],
@@ -121,31 +124,22 @@ const SPECS={
     return kv([['بالعربية',neg+arWords(n)],['بالإنجليزية',neg+enWords(n)],['الرقم',N(n,0)]]);}},
 'average-calculator':{f:[['a','الأرقام (مفصولة بمسافة أو فاصلة)','10 20 30 40 50']],
   run([s]){const a=parseNums(s);if(!a.length)return'اكتب أرقامًا';
-    const sum=a.reduce((x,y)=>x+y,0),mean=sum/a.length;
-    const sorted=[...a].sort((x,y)=>x-y),mid=a.length>>1;
-    const med=a.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
-    return big(N(mean),'المتوسط الحسابي')+kv([['العدد',a.length],['المجموع',N(sum)],['الوسيط',N(med)],['الأصغر',N(sorted[0])],['الأكبر',N(sorted[a.length-1])],['المدى',N(sorted[a.length-1]-sorted[0])]]);}},
+    const st=Core.math.stats(a);
+    return big(N(st.mean),'المتوسط الحسابي')+kv([['العدد',st.count],['المجموع',N(st.sum)],['الوسيط',N(st.median)],['الأصغر',N(st.min)],['الأكبر',N(st.max)],['المدى',N(st.range)]]);}},
 'statistics-calculator':{f:[['a','الأرقام','4 8 15 16 23 42']],
   run([s]){const a=parseNums(s);if(a.length<2)return'اكتب رقمين على الأقل';
-    const n=a.length,sum=a.reduce((x,y)=>x+y,0),mean=sum/n;
-    const sorted=[...a].sort((x,y)=>x-y),mid=n>>1;
-    const med=n%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
-    const q=p=>{const i=(n-1)*p,lo=Math.floor(i);return sorted[lo]+(sorted[Math.ceil(i)]-sorted[lo])*(i-lo)};
-    const freq={};a.forEach(x=>freq[x]=(freq[x]||0)+1);
-    const maxF=Math.max(...Object.values(freq));
-    const mode=Object.keys(freq).filter(k=>freq[k]===maxF);
-    const varP=a.reduce((s,x)=>s+(x-mean)**2,0)/n,varS=a.reduce((s,x)=>s+(x-mean)**2,0)/(n-1);
-    return kv([['العدد',n],['المجموع',N(sum)],['المتوسط',N(mean)],['الوسيط',N(med)],
-      ['المنوال',maxF>1?mode.join(', '):'لا يوجد'],['الأصغر / الأكبر',N(sorted[0])+' / '+N(sorted[n-1])],
-      ['المدى',N(sorted[n-1]-sorted[0])],['الربع الأول Q1',N(q(.25))],['الربع الثالث Q3',N(q(.75))],
-      ['التباين (مجتمع)',N(varP)],['الانحراف المعياري (مجتمع)',N(Math.sqrt(varP))],
-      ['الانحراف المعياري (عينة)',N(Math.sqrt(varS))]]);}},
+    const st=Core.math.stats(a); // Welford — ثابت عدديًا مع القيم الكبيرة المتقاربة
+    return kv([['العدد',st.count],['المجموع',N(st.sum)],['المتوسط',N(st.mean)],['الوسيط',N(st.median)],
+      ['المنوال',st.mode.length<st.count?st.mode.join(', '):'لا يوجد'],['الأصغر / الأكبر',N(st.min)+' / '+N(st.max)],
+      ['المدى',N(st.range)],['الربع الأول Q1',N(st.q1)],['الربع الثالث Q3',N(st.q3)],
+      ['التباين (مجتمع)',N(st.populationVariance)],['الانحراف المعياري (مجتمع)',N(st.populationStd)],
+      ['الانحراف المعياري (عينة)',N(st.sampleStd)]]);}},
 'standard-deviation':{f:[['a','الأرقام','2 4 4 4 5 5 7 9'],['s','النوع','pop',[['pop','مجتمع كامل (÷ n)'],['sample','عينة (÷ n-1)']]]],
   run([s,type]){const a=parseNums(s);if(a.length<2)return'اكتب رقمين على الأقل';
-    const mean=a.reduce((x,y)=>x+y,0)/a.length;
-    const div=type==='pop'?a.length:a.length-1;
-    const variance=a.reduce((s2,x)=>s2+(x-mean)**2,0)/div;
-    return big(N(Math.sqrt(variance)),'الانحراف المعياري')+kv([['المتوسط',N(mean)],['التباين',N(variance)],['العدد',a.length],['معامل الاختلاف',pct(Math.sqrt(variance)/mean*100)]]);}},
+    const st=Core.math.stats(a);
+    const variance=type==='pop'?st.populationVariance:st.sampleVariance;
+    const sd=Math.sqrt(variance);
+    return big(N(sd),'الانحراف المعياري')+kv([['المتوسط',N(st.mean)],['التباين',N(variance)],['العدد',st.count],['معامل الاختلاف',pct(sd/st.mean*100)]]);}},
 'weighted-average':{f:[['a','القيم','80 90 70'],['a','الأوزان (نفس العدد)','2 3 1']],
   run([vs,ws]){const v=parseNums(vs),w=parseNums(ws);
     if(!v.length||v.length!==w.length)return'عدد القيم لازم يساوي عدد الأوزان';
@@ -155,7 +149,7 @@ const SPECS={
   run([s,p]){const a=parseNums(s).sort((x,y)=>x-y);if(!a.length)return'اكتب أرقامًا';
     p=Math.min(100,Math.max(0,p));const i=(a.length-1)*p/100,lo=Math.floor(i);
     const val=a[lo]+(a[Math.ceil(i)]-a[lo])*(i-lo);
-    return big(N(val),'المئوي '+p)+kv([['الأدنى',N(a[0])],['الوسيط (P50)',N(a[Math.floor((a.length-1)/2)])],['الأعلى',N(a[a.length-1])],['عدد القيم',a.length]]);}},
+    return big(N(val),'المئوي '+p)+kv([['الأدنى',N(a[0])],['الوسيط (P50)',N(Core.math.stats(a).median)],['الأعلى',N(a[a.length-1])],['عدد القيم',a.length]]);}},
 'bmi-calculator':{f:[['n','الوزن (كجم)',70],['n','الطول (سم)',175],['n','العمر (اختياري)',25],['s','الجنس','m',[['m','ذكر'],['f','أنثى']]]],
   run([w,h,age,sex]){if(!w||!h)return'ادخل الوزن والطول';
     const bmi=w/(h/100)**2;
@@ -224,12 +218,13 @@ const SPECS={
     const net=amt/(1+rate/100);
     return big(money(net),'المبلغ قبل الضريبة')+kv([['شامل الضريبة',money(amt)],['قيمة الضريبة',money(amt-net)]]);}},
 'date-difference':{f:[['d','من تاريخ','2026-01-01'],['d','إلى تاريخ']],
-  run([a,b]){const A=new Date(a),B=new Date(b);if(isNaN(A)||isNaN(B))return'اختر تاريخين';
+  run([a,b]){let A=new Date(a),B=new Date(b);if(isNaN(A)||isNaN(B))return'اختر تاريخين';
+    if(B<A)[A,B]=[B,A];
     const ms=Math.abs(B-A),days=Math.round(ms/864e5);
     let y=B.getFullYear()-A.getFullYear(),m=B.getMonth()-A.getMonth(),d=B.getDate()-A.getDate();
     if(d<0){m--;d+=new Date(B.getFullYear(),B.getMonth(),0).getDate();}
     if(m<0){y--;m+=12;}
-    return big(N(days,0)+' يوم')+kv([['بالسنوات والشهور',`${Math.abs(y)} سنة و${Math.abs(m)} شهر و${Math.abs(d)} يوم`],
+    return big(N(days,0)+' يوم')+kv([['بالسنوات والشهور',`${y} سنة و${m} شهر و${d} يوم`],
       ['أسابيع',N(days/7,1)],['ساعات',N(days*24,0)],['دقائق',N(days*1440,0)],['شهور تقريبًا',N(days/30.44,1)]]);}},
 'dpi-calculator':{f:[['n','عرض الشاشة (بكسل)',1920],['n','ارتفاع الشاشة (بكسل)',1080],['n','قطر الشاشة (بوصة)',15.6]],
   run([w,h,d]){return d?big(N(Math.hypot(w,h)/d,1)+' PPI','كثافة البكسلات')+kv([['إجمالي البكسلات',N(w*h,0)],['نسبة العرض',N(w/h,3)+':1']]):'ادخل القطر'}},
@@ -300,7 +295,7 @@ const SPECS={
 'unit-price':{f:[['n','سعر المنتج الأول',120],['n','كمية الأول',500],['t','الوحدة','جم'],['n','سعر المنتج الثاني',200],['n','كمية الثاني',1000]],
   run([p1,q1,unit,p2,q2]){const u1=p1/(q1||1),u2=p2/(q2||1);
     const winner=u1<u2?'الأول أوفر ✓':u2<u1?'الثاني أوفر ✓':'متساويان';
-    return big(winner)+kv([[`سعر ${unit} — الأول`,money(u1)],[`سعر ${unit} — الثاني`,money(u2)],
+    return big(winner)+kv([[`سعر ${esc(unit)} — الأول`,money(u1)],[`سعر ${esc(unit)} — الثاني`,money(u2)],
       ['الفرق النسبي',pct(Math.abs(u1-u2)/Math.max(u1,u2)*100)]]);}},
 };
 
@@ -347,11 +342,14 @@ Object.assign(SPECS,{
   run([a,b]){return big(pct(a?(b-a)/a*100:NaN),b>=a?'زيادة':'نقصان')+kv([['الفرق',N(b-a)],['المضاعف',N(b/a,4)+'×']])}},
 'prime-checker':{f:[['n','العدد',97]],
   run([n]){n=Math.floor(n);if(n<2)return big('مش أولي','الأعداد الأولية تبدأ من 2');
+    if(n>1e12)return'العدد كبير زيادة للفحص المباشر في المتصفح (الحد 10^12)';
     let prime=true,divisor=null;
-    for(let i=2;i*i<=n;i++)if(n%i===0){prime=false;divisor=i;break}
+    if(n>2&&n%2===0){prime=false;divisor=2}
+    else for(let i=3;i*i<=n;i+=2)if(n%i===0){prime=false;divisor=i;break}
     if(prime)return big('✓ عدد أولي',n+' لا يقبل القسمة إلا على 1 ونفسه');
     const factors=[];let x=n;
-    for(let i=2;i*i<=x;i++)while(x%i===0){factors.push(i);x/=i}
+    while(x%2===0){factors.push(2);x/=2}
+    for(let i=3;i*i<=x;i+=2)while(x%i===0){factors.push(i);x/=i}
     if(x>1)factors.push(x);
     return big('مش أولي',`يقبل القسمة على ${divisor}`)+kv([['التحليل لعوامل أولية',factors.join(' × ')]]);}},
 'proportion-calculator':{f:[['n','A',3],['n','B',4],['n','C',9],['s','المجهول','x',[['x','A : B = C : X']]]],
@@ -421,7 +419,7 @@ Object.assign(SPECS,{
       ['عرض عمودين + فجوة',N(col*2+gap,1)+'px'],['عرض 3 أعمدة',N(col*3+gap*2,1)+'px'],
       ['نصف الحاوية (6 أعمدة)',N(col*6+gap*5,1)+'px']]);}},
 'spacing-calculator':{f:[['n','وحدة الأساس (px)',4],['n','عدد الخطوات',10],['n','نسبة النمو (1 = خطي)',1]],
-  run([base,steps,ratio]){let rows='';
+  run([base,steps,ratio]){steps=Math.min(100,Math.max(1,Math.floor(steps)||1));let rows='';
     for(let i=0;i<steps;i++){const v=ratio===1?base*(i+1):base*ratio**i;
       rows+=`<div style="display:flex;align-items:center;gap:12px;padding:3px 0"><span class="mono" style="width:110px">space-${i+1}: ${N(v,1)}px</span><span style="height:14px;width:${Math.min(v,400)}px;background:#2b7de0;border-radius:3px"></span><span class="muted">${N(v/16,3)}rem</span></div>`;}
     return rows;}},
@@ -476,13 +474,13 @@ Object.assign(SPECS,{
     return kv(rows);}},
 'timezone-converter':{f:[['dt','التاريخ والوقت'],['s','من منطقة زمنية','Africa/Cairo',[]],['s','إلى منطقة زمنية','UTC',[]]],
   run([dt,from,to]){if(!dt)return'اختر التاريخ والوقت';
-    // interpret dt as wall-clock in `from` zone
-    const asUTC=new Date(dt+':00Z'.replace(':00Z','Z'));
+    // interpret dt as wall-clock in `from` zone; iterate so DST edges settle
     const base=new Date(dt+'Z');
-    const offsetIn=zone=>{const parts=new Intl.DateTimeFormat('en-US',{timeZone:zone,hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).formatToParts(base);
+    const offsetAt=(zone,at)=>{const parts=new Intl.DateTimeFormat('en-US',{timeZone:zone,hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).formatToParts(at);
       const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));
-      return new Date(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`)-base;};
-    const instant=new Date(base-offsetIn(from));
+      return new Date(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`)-at;};
+    let instant=new Date(base-offsetAt(from,base));
+    instant=new Date(base-offsetAt(from,instant));
     const fmt=zone=>new Intl.DateTimeFormat('ar-EG',{timeZone:zone,dateStyle:'full',timeStyle:'medium'}).format(instant);
     return kv([[from,fmt(from)],[to,fmt(to)],['UTC',instant.toUTCString()],['Unix',Math.floor(instant/1000)]]);}},
 });
@@ -498,7 +496,7 @@ const CUSTOM={
 'random-number'(root){
   const min=H.number('من',1),max=H.number('إلى',100),count=H.number('عدد الأرقام',1),uniq=H.check('بدون تكرار');
   const out=H.out();
-  const gen=()=>{let a=H.numVal(min),b=H.numVal(max);if(b<a)[a,b]=[b,a];
+  const gen=()=>{let a=Math.ceil(H.numVal(min)),b=Math.floor(H.numVal(max));if(b<a)[a,b]=[b,a];
     const n=Math.min(1000,Math.max(1,H.numVal(count)||1));const res=[];
     if(uniq.querySelector('input').checked){const pool=new Set();
       if(b-a+1<n){out.innerHTML='<span class="err">المدى أصغر من العدد المطلوب بدون تكرار</span>';return}
@@ -521,8 +519,9 @@ const CUSTOM={
     if(!chars){out.innerHTML='اختر نوع حروف واحد على الأقل';return}
     const L=Math.min(256,Math.max(1,H.numVal(len)||16)),n=Math.min(100,Math.max(1,H.numVal(count)||1));
     const lines=[];
-    for(let i=0;i<n;i++){let s='';const buf=new Uint32Array(L);crypto.getRandomValues(buf);
-      for(let j=0;j<L;j++)s+=chars[buf[j]%chars.length];lines.push(s);}
+    const lim=Math.floor(4294967296/chars.length)*chars.length;
+    const pick=()=>{let v;do{v=crypto.getRandomValues(new Uint32Array(1))[0]}while(v>=lim);return chars[v%chars.length]};
+    for(let i=0;i<n;i++){let s='';for(let j=0;j<L;j++)s+=pick();lines.push(s);}
     out.innerHTML='<div class="mono">'+lines.map(esc).join('<br>')+'</div>';};
   root.append(H.row(len,count),H.el('<div class="checks"></div>'));
   root.querySelector('.checks').append(lower,upper,digits,sym);
@@ -584,6 +583,8 @@ function scientific(root,pro){
   function evaluate(e){
     let s=e.replace(/π/g,'pi').replace(/√/g,'sqrt').replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-');
     if(!/^[0-9.+\-*/%^(),\s a-z]+$/.test(s))throw new Error('رموز غير صالحة');
+    const ALLOWED=new Set(['sin','cos','tan','asin','acos','atan','log','ln','sqrt','abs','exp','fact','pi','e','ans']);
+    for(const id of s.match(/[a-z]+/g)||[])if(!ALLOWED.has(id))throw new Error('دالة غير معروفة: '+id);
     const fns={sin:x=>Math.sin(deg?x*Math.PI/180:x),cos:x=>Math.cos(deg?x*Math.PI/180:x),
       tan:x=>Math.tan(deg?x*Math.PI/180:x),
       asin:x=>deg?Math.asin(x)*180/Math.PI:Math.asin(x),
@@ -657,7 +658,7 @@ const UNIT_TABLES={
   ['أونصة',0.0283495],['رطل (باوند)',0.453592],['ستون',6.35029],['قيراط',0.0002]]},
 'area-converter':{title:'المساحة',base:'متر مربع',units:[
   ['سنتيمتر مربع',0.0001],['متر مربع',1],['كيلومتر مربع',1e6],['هكتار',10000],
-  ['فدان مصري',4200.83],['قيراط (مساحة)',175.035],['سهم',24.47],
+  ['فدان مصري',4200.83],['قيراط (مساحة)',175.035],['سهم',7.293],
   ['قدم مربع',0.092903],['ياردة مربعة',0.836127],['فدان إنجليزي acre',4046.86],['ميل مربع',2589988.11]]},
 'volume-converter':{title:'الحجم',base:'لتر',units:[
   ['ملليلتر',0.001],['سنتيمتر مكعب',0.001],['لتر',1],['متر مكعب',1000],
@@ -679,7 +680,9 @@ function unitConverter(root,table,defFrom,defTo){
   const out=H.out();
   const run=()=>{
     const v=H.numVal(amount),f=table.units[+H.val(from)],t=table.units[+H.val(to)];
-    const base=v*f[1],result=base/t[1];
+    const dim=table.title;
+    const result=Core.math.convertUnit(v,{dimension:dim,factor:f[1]},{dimension:dim,factor:t[1]});
+    const base=v*f[1];
     let html=big(N(result,10)+' '+esc(t[0]),`${N(v)} ${esc(f[0])} =`);
     html+='<table><tr><th>الوحدة</th><th>القيمة</th></tr>'+
       table.units.map(u=>`<tr${u===t?' style="background:var(--primary-soft)"':''}><td>${esc(u[0])}</td><td>${N(base/u[1],10)}</td></tr>`).join('')+'</table>';
@@ -695,9 +698,14 @@ function temperatureConverter(root){
   const from=H.select('من',[['c','مئوية °C'],['f','فهرنهايت °F'],['k','كلفن K'],['r','رانكين °R']],'c');
   const out=H.out();
   const run=()=>{const v=H.numVal(amount),u=H.val(from);
-    const c=u==='c'?v:u==='f'?(v-32)*5/9:u==='k'?v-273.15:(v-491.67)*5/9;
-    out.innerHTML=kv([['مئوية °C',N(c,4)],['فهرنهايت °F',N(c*9/5+32,4)],
-      ['كلفن K',N(c+273.15,4)],['رانكين °R',N((c+273.15)*9/5,4)],
+    // إزاحة الحرارة عبر Core.convertUnit: الأساس كلفن (factor/offset)
+    const T={c:{dimension:'temp',factor:1,offset:273.15},
+             f:{dimension:'temp',factor:5/9,offset:273.15-32*5/9},
+             k:{dimension:'temp',factor:1,offset:0},
+             r:{dimension:'temp',factor:5/9,offset:0}};
+    const c=Core.math.convertUnit(v,T[u],T.c);
+    out.innerHTML=kv([['مئوية °C',N(c,4)],['فهرنهايت °F',N(Core.math.convertUnit(c,T.c,T.f),4)],
+      ['كلفن K',N(Core.math.convertUnit(c,T.c,T.k),4)],['رانكين °R',N(Core.math.convertUnit(c,T.c,T.r),4)],
       ['وصف',c<0?'تحت الصفر ':c<15?'بارد':c<25?'معتدل':c<35?'حار':'حار جدًا ']]);};
   [amount,from].forEach(f=>{f.addEventListener('input',run);f.addEventListener('change',run)});
   root.append(H.row(amount,from),out);run();

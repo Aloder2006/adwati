@@ -59,6 +59,8 @@ async function detectType(file,head){
     if(head.length>=o+s.length&&s.every((b,i)=>head[o+i]===b)){
       if(name.startsWith('ZIP')){
         try{const z=await JSZip.loadAsync(file);const names=Object.keys(z.files);
+          try{Core.files.validateZipEntries(Object.values(z.files))}
+          catch(e){return{name:'ZIP (أرشيف خطير/ضخم)',mime,detail:e.message}}
           if(names.some(n=>n.startsWith('word/')))return{name:'DOCX (Word)',mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',detail:'ZIP يحتوي word/'};
           if(names.some(n=>n.startsWith('xl/')))return{name:'XLSX (Excel)',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',detail:'ZIP يحتوي xl/'};
           if(names.some(n=>n.startsWith('ppt/')))return{name:'PPTX (PowerPoint)',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',detail:'ZIP يحتوي ppt/'};
@@ -77,7 +79,9 @@ async function detectType(file,head){
   const txt=new TextDecoder('utf-8',{fatal:false}).decode(head.slice(0,2048)).trimStart();
   if(/^<\?xml|^<svg/i.test(txt))return{name:txt.toLowerCase().includes('<svg')?'SVG':'XML',mime:'image/svg+xml'};
   if(/^<!doctype html|^<html/i.test(txt))return{name:'HTML',mime:'text/html'};
-  if(/^[\[{]/.test(txt)){try{JSON.parse(await file.text());return{name:'JSON',mime:'application/json'}}catch(e){}}
+  if(/^[\[{]/.test(txt)){
+    if(file.size>5*1024*1024)return{name:'JSON (محتمل — كبير للتحقق الكامل)',mime:'application/json'};
+    try{JSON.parse(await file.text());return{name:'JSON',mime:'application/json'}}catch(e){}}
   const printable=head.slice(0,1024).every(b=>b===9||b===10||b===13||b>=32);
   if(printable&&head.length)return{name:'نص عادي (Text)',mime:'text/plain'};
   return{name:'غير معروف (Binary)',mime:'application/octet-stream'};
@@ -115,11 +119,13 @@ TOOLS['batch-rename']=root=>{
     if(!H.val(pat).includes('{ext}')&&ext(f.name))out+='.'+ext(f.name);
     const c=H.val(casing);if(c==='lower')out=out.toLowerCase();else if(c==='upper')out=out.toUpperCase();
     else if(c==='title')out=out.replace(/\b\w/g,m=>m.toUpperCase());
-    return out.replace(/[\\/:*?"<>|]/g,'_');
+    return Core.files.safeName(out);
   });
   multiUI(root,'اسحب الملفات اللي عايز تعيد تسميتها','',H.el('<div></div>'),async(files,out)=>{
     const names=compute(files),seen=new Map();
-    names.forEach((n,i)=>{if(seen.has(n)){const e=ext(n);names[i]=base(n)+'-'+(seen.get(n)+1)+(e?'.'+e:'')}seen.set(n,(seen.get(n)||0)+1)});
+    names.forEach((n,i)=>{let cand=n,k=2;const e=ext(n);
+      while(seen.has(cand))cand=base(n)+'-'+(k++)+(e?'.'+e:'');
+      names[i]=cand;seen.set(cand,1)});
     out.innerHTML=table([['قبل','بعد','الحجم'],...files.map((f,i)=>[$(f.name),$(names[i]),H.fmtBytes(f.size)])]);
     const zip=new JSZip();files.forEach((f,i)=>zip.file(names[i],f));
     H.download(await zip.generateAsync({type:'blob',compression:'STORE'}),'renamed.zip');
@@ -133,11 +139,13 @@ TOOLS['duplicate-files']=root=>{
     busy(out,'جارٍ حساب البصمات (SHA-256)…');
     const bySize=new Map();files.forEach(f=>{if(!bySize.has(f.size))bySize.set(f.size,[]);bySize.get(f.size).push(f)});
     const groups=new Map();let hashed=0;
-    for(const same of bySize.values()){
-      if(same.length<2)continue;
-      for(const f of same){const h=await sha(await f.arrayBuffer());hashed++;
-        if(!groups.has(h))groups.set(h,[]);groups.get(h).push(f)}
-    }
+    const candidates=[...bySize.values()].filter(g=>g.length>1).flat();
+    candidates.forEach(f=>Core.validate.file(f));
+    const results=await Core.execution.batch(candidates,
+      f=>Core.hashing.fileSha256(f),
+      {concurrency:2,onProgress:frac=>busy(out,'جارٍ حساب البصمات… '+Math.round(frac*100)+'%')});
+    results.forEach((r,i)=>{if(!r.ok)throw r.error;hashed++;
+      if(!groups.has(r.value))groups.set(r.value,[]);groups.get(r.value).push(candidates[i])});
     const dup=[...groups.entries()].filter(([,g])=>g.length>1);
     const wasted=dup.reduce((s,[,g])=>s+g[0].size*(g.length-1),0);
     if(!dup.length){out.innerHTML='✓ مفيش ملفات مكررة. اتفحص '+files.length+' ملف ('+hashed+' اتحسبت بصمته بعد تجميع الحجم).';return}
@@ -149,7 +157,8 @@ TOOLS['duplicate-files']=root=>{
     const inDup=new Set(dup.flatMap(([,g])=>g));
     files.forEach(f=>{if(!inDup.has(f))keep.push(f)});dup.forEach(([,g])=>keep.push(g[0]));
     const zip=new JSZip();const used=new Set();
-    keep.forEach(f=>{let n=f.name,i=2;while(used.has(n)){n=base(f.name)+' ('+i+++').'+ext(f.name)}used.add(n);zip.file(n,f)});
+    keep.forEach(f=>{let n=f.name,i=2;const e=ext(f.name);
+      while(used.has(n))n=base(f.name)+' ('+i+++')'+(e?'.'+e:'');used.add(n);zip.file(Core.files.safeName(n),f)});
     out.append(H.row(H.btn('تنزيل ZIP بالنسخ الفريدة فقط ('+keep.length+')',async()=>{
       H.download(await zip.generateAsync({type:'blob',compression:'STORE'}),'unique-files.zip')},'ghost'),
       H.btn('تنزيل تقرير',()=>H.downloadText(dup.map(([h,g])=>h+'\n'+g.map(f=>'  '+f.name+' ('+f.size+' B)').join('\n')).join('\n\n'),'duplicates.txt'),'ghost')));
@@ -164,6 +173,7 @@ TOOLS['file-compare']=root=>{
       if(!A||!B)return H.toast('اختر الملفين');
       try{
         busy(out,'جارٍ المقارنة…');
+        Core.validate.file(A);Core.validate.file(B);
         const[ba,bb]=await Promise.all([A.arrayBuffer(),B.arrayBuffer()]);
         const[ha,hb]=await Promise.all([sha(ba),sha(bb)]);
         const ua=new Uint8Array(ba),ub=new Uint8Array(bb),n=Math.min(ua.length,ub.length);
@@ -191,6 +201,7 @@ TOOLS['file-hash']=root=>{
   const expect=H.text('بصمة متوقعة للتحقق (اختياري)','','الصق SHA-256 هنا');
   singleUI(root,'اسحب ملف لحساب بصماته','',H.row(expect),async(file,out)=>{
     busy(out,'جارٍ الحساب…');
+    Core.validate.file(file);
     const buf=await file.arrayBuffer(),bytes=new Uint8Array(buf);
     const rows=[];
     for(const a of['SHA-1','SHA-256','SHA-384','SHA-512'])rows.push([a,'<span class="mono">'+await sha(buf,a)+'</span>']);
@@ -199,14 +210,16 @@ TOOLS['file-hash']=root=>{
     let verdict='';
     if(ex){const match=rows.some(r=>r[1].includes(ex));verdict='<div style="margin:8px 0">'+(match?'✓ البصمة المتوقعة مطابقة':'✗ البصمة المتوقعة مش مطابقة لأي خوارزمية')+'</div>'}
     out.innerHTML='<b>'+$(file.name)+'</b> — '+H.fmtBytes(file.size)+verdict+table([['الخوارزمية','البصمة'],...rows]);
-    out.append(H.row(H.btn('نسخ SHA-256',async()=>H.copy(await sha(buf)),'ghost'),
-      H.btn('تنزيل .sha256',async()=>H.downloadText((await sha(buf))+'  '+file.name+'\n',file.name+'.sha256'),'ghost')));
+    const sha256=rows[1][1].replace(/<[^>]+>/g,'');
+    out.append(H.row(H.btn('نسخ SHA-256',()=>H.copy(sha256),'ghost'),
+      H.btn('تنزيل .sha256',()=>H.downloadText(sha256+'  '+file.name+'\n',file.name+'.sha256'),'ghost')));
   },'احسب البصمات');
 };
 /* ---------- file-inspector ---------- */
 TOOLS['file-inspector']=root=>{
   singleUI(root,'اسحب أي ملف لفحصه','',null,async(file,out)=>{
     busy(out);
+    Core.validate.file(file);
     const buf=await file.arrayBuffer(),bytes=new Uint8Array(buf),head=bytes.slice(0,4096);
     const det=await detectType(file,head);
     const rows=[['الاسم',$(file.name)],['الحجم',H.fmtBytes(file.size)+' ('+file.size.toLocaleString()+' بايت)'],
@@ -220,11 +233,14 @@ TOOLS['file-inspector']=root=>{
       if(m&&m.info)rows.push(['عنوان PDF',$(m.info.Title||'—')],['مؤلف PDF',$(m.info.Author||'—')]);}catch(e){rows.push(['PDF','تعذر فتحه: '+$(e.message)])}}
     if(file.type.startsWith('image/')){try{const img=await H.loadImage(file);rows.push(['أبعاد الصورة',img.naturalWidth+'×'+img.naturalHeight+' بكسل'])}catch(e){}}
     if(det.name.includes('ZIP')||['DOCX','XLSX','PPTX','APK','JAR'].some(k=>det.name.startsWith(k))){
-      try{const z=await JSZip.loadAsync(file);rows.push(['عناصر الأرشيف',Object.keys(z.files).length+' عنصر'])}catch(e){}}
+      try{const z=await JSZip.loadAsync(file);
+        try{Core.files.validateZipEntries(Object.values(z.files));
+          rows.push(['عناصر الأرشيف',Object.keys(z.files).length+' عنصر'])}
+        catch(e){rows.push(['تحذير أرشيف',$(e.message)])}}catch(e){}}
     out.innerHTML=table([['الخاصية','القيمة'],...rows]);
-    if(det.mime.startsWith('text/')||det.name==='JSON'){
-      const t=await file.text();
-      out.innerHTML+='<div style="margin-top:10px" class="muted">معاينة نصية (أول 2000 حرف) — '+t.split(/\r?\n/).length+' سطر، '+t.length.toLocaleString()+' حرف:</div><div class="mono">'+$(t.slice(0,2000))+'</div>';
+    if(det.mime.startsWith('text/')||det.name.startsWith('JSON')){
+      const t=await file.slice(0,262144).text();
+      out.innerHTML+='<div style="margin-top:10px" class="muted">معاينة نصية (أول 2000 حرف'+(file.size>262144?' من أول 256KB':'')+'):</div><div class="mono">'+$(t.slice(0,2000))+'</div>';
     }
     out.append(H.row(H.btn('تنزيل تقرير JSON',()=>H.downloadText(JSON.stringify({name:file.name,size:file.size,type:file.type,detected:det,modified:new Date(file.lastModified).toISOString()},null,2),'inspector.json','application/json'),'ghost')));
   },'افحص الملف');
@@ -241,14 +257,17 @@ TOOLS['file-size-analyzer']=root=>{
       '<h3>حسب الامتداد</h3>'+table([['الامتداد','العدد','الحجم','النسبة',''],...[...byExt.entries()].sort((a,b)=>b[1].s-a[1].s)
         .map(([e,g])=>['.'+$(e),g.n,H.fmtBytes(g.s),(g.s/total*100).toFixed(1)+'%',bar(g.s/total*100)])])+
       '<h3>أكبر 20 ملف</h3>'+table([['الملف','الحجم','النسبة'],...sorted.slice(0,20).map(f=>[$(f.name),H.fmtBytes(f.size),(f.size/total*100).toFixed(1)+'%'])]);
-    out.append(H.row(H.btn('تنزيل CSV',()=>H.downloadText('name,size_bytes,extension\n'+sorted.map(f=>'"'+f.name.replaceAll('"','""')+'",'+f.size+','+ext(f.name)).join('\n'),'sizes.csv','text/csv'),'ghost')));
+    out.append(H.row(H.btn('تنزيل CSV',()=>H.downloadText(
+      Core.stringifyCSV(['name','size_bytes','extension'],
+        sorted.map(f=>({name:f.name,size_bytes:f.size,extension:ext(f.name)}))),
+      'sizes.csv','text/csv'),'ghost')));
   },'حلّل الأحجام');
 };
 /* ---------- file-type-detector ---------- */
 TOOLS['file-type-detector']=root=>{
   multiUI(root,'اسحب ملفات لاكتشاف نوعها الحقيقي','',null,async(files,out)=>{
-    busy(out,'جارٍ الفحص…');const rows=[];
-    for(const f of files){
+    busy(out,'جارٍ الفحص…');const rows=[];let doneN=0;
+    for(const f of files){busy(out,'جارٍ الفحص… '+(++doneN)+'/'+files.length);
       const head=new Uint8Array(await f.slice(0,4096).arrayBuffer());
       const det=await detectType(f,head);
       const e=ext(f.name);
@@ -289,7 +308,9 @@ TOOLS['folder-inspector']=root=>{
         '<h3>أكبر المجلدات</h3>'+table([['المجلد','الحجم'],...[...byDir.entries()].sort((a,b)=>b[1]-a[1]).slice(0,15)
           .map(([d,s])=>['<span class="mono">'+$(d)+'</span>',H.fmtBytes(s)])])+
         '<h3>أكبر 15 ملف</h3>'+table([['المسار','الحجم'],...sorted.slice(0,15).map(f=>['<span class="mono">'+$(rel(f))+'</span>',H.fmtBytes(f.size)])]);
-      out.append(H.row(H.btn('تنزيل قائمة CSV كاملة',()=>H.downloadText('path,size_bytes\n'+files.map(f=>'"'+rel(f).replaceAll('"','""')+'",'+f.size).join('\n'),'folder.csv','text/csv'),'ghost')));
+      out.append(H.row(H.btn('تنزيل قائمة CSV كاملة',()=>H.downloadText(
+        Core.stringifyCSV(['path','size_bytes'],files.map(f=>({path:rel(f),size_bytes:f.size}))),
+        'folder.csv','text/csv'),'ghost')));
     }catch(e){err(out,e)}
   })),out);
 };
@@ -297,12 +318,15 @@ TOOLS['folder-inspector']=root=>{
 TOOLS['font-inspector']=root=>{
   const sample=H.text('نص المعاينة','أبجد هوز حطي كلمن — The quick brown fox 0123456789');
   singleUI(root,'اسحب ملف خط (TTF / OTF / WOFF)','.ttf,.otf,.woff,.woff2',H.row(sample),async(file,out)=>{
+    Core.validate.file(file,{maxBytes:64*1024*1024});
     const buf=await file.arrayBuffer(),dv=new DataView(buf),bytes=new Uint8Array(buf);
     const tag=String.fromCharCode(...bytes.slice(0,4));
     const rows=[['الملف',$(file.name)],['الحجم',H.fmtBytes(file.size)],['الصيغة',tag==='OTTO'?'OpenType/CFF':tag==='wOFF'?'WOFF':tag==='wOF2'?'WOFF2':'TrueType']];
     if(tag!=='wOFF'&&tag!=='wOF2'&&buf.byteLength>12){
-      const num=dv.getUint16(4),tables={};
-      for(let i=0;i<num;i++){const o=12+i*16;tables[String.fromCharCode(...bytes.slice(o,o+4))]={off:dv.getUint32(o+8),len:dv.getUint32(o+12)}}
+      const num=Math.min(dv.getUint16(4),256),tables={};
+      for(let i=0;i<num;i++){const o=12+i*16;if(o+16>buf.byteLength)break;
+        const off=dv.getUint32(o+8),len=dv.getUint32(o+12);
+        if(off+len<=buf.byteLength)tables[String.fromCharCode(...bytes.slice(o,o+4))]={off,len}}
       rows.push(['جداول الخط',Object.keys(tables).join(', ')]);
       if(tables.head)rows.push(['وحدات لكل Em',String(dv.getUint16(tables.head.off+18))]);
       if(tables.maxp)rows.push(['عدد الحروف (Glyphs)',String(dv.getUint16(tables.maxp.off+4))]);
@@ -350,6 +374,7 @@ TOOLS['hex-viewer']=root=>{
       '<div class="muted">عرض '+slice.length+' بايت من '+bytes.length.toLocaleString()+' — بداية '+off+'</div>';
   }
   const drop=H.drop('',false,'اسحب ملف لعرضه Hex',async fs=>{
+    try{Core.validate.file(fs[0])}catch(e){H.toast(e.message);return}
     name=fs[0].name;bytes=new Uint8Array(await fs[0].arrayBuffer());
     info.textContent=name+' — '+H.fmtBytes(bytes.length);offF.querySelector('input').value=0;render();
   });
@@ -370,16 +395,25 @@ TOOLS['hex-viewer']=root=>{
       out.innerHTML='<div>'+hits.length+' نتيجة عند: '+hits.join(', ')+(hits.length>=50?' (أول 50)':'')+'</div>'+out.innerHTML;
     },'ghost'),
     H.btn('تنزيل Dump كامل',()=>{
-      if(!bytes)return;const lines=[];
-      for(let i=0;i<bytes.length;i+=16){const c=bytes.slice(i,i+16);
-        lines.push(i.toString(16).padStart(8,'0')+'  '+[...c].map(b=>b.toString(16).padStart(2,'0')).join(' ').padEnd(47)+'  |'+[...c].map(b=>b>=32&&b<127?String.fromCharCode(b):'.').join('')+'|')}
-      H.downloadText(lines.join('\n'),base(name)+'.hex.txt');
+      if(!bytes)return;const parts=[];
+      for(let s0=0;s0<bytes.length;s0+=65536){const lines=[];
+        for(let i=s0;i<Math.min(bytes.length,s0+65536);i+=16){const c=bytes.slice(i,i+16);
+          lines.push(i.toString(16).padStart(8,'0')+'  '+[...c].map(b=>b.toString(16).padStart(2,'0')).join(' ').padEnd(47)+'  |'+[...c].map(b=>b>=32&&b<127?String.fromCharCode(b):'.').join('')+'|')}
+        parts.push(lines.join('\n')+'\n')}
+      H.download(new Blob(parts,{type:'text/plain'}),base(name)+'.hex.txt');
     },'ghost')),out);
 };
 /* ---------- zip helpers ---------- */
 async function zipEntries(file){
+  Core.validate.file(file);
+  const type=await Core.files.detectFile(file);
+  // docx/xlsx/pptx/epub/jar/apk كلها ZIP؛ الأرشيف الفارغ (PK0506) يظهر unknown في Core
+  if(type!=='zip'&&type!=='unknown')
+    throw new Error('الملف مش أرشيف ZIP فعليًا (المحتوى: '+type+')');
   const zip=await JSZip.loadAsync(file);
-  return{zip,entries:Object.values(zip.files)};
+  const entries=Object.values(zip.files);
+  Core.files.validateZipEntries(entries); // ZIP bomb + path traversal + حدود
+  return{zip,entries};
 }
 function entryTable(entries,checks){
   return table([[...(checks?['✓']:[]),'الاسم','الحجم','مضغوط','النسبة','التاريخ'],
@@ -402,11 +436,12 @@ TOOLS['zip-browser']=root=>{
       const sel=H.el('<div class="row" style="margin-top:10px"></div>');
       state.entries.filter(e=>!e.dir).slice(0,200).forEach(e=>{
         sel.append(H.btn(e.name.split('/').pop(),async()=>{
-          const blob=await e.async('blob');
-          if(/\.(txt|md|json|xml|html|csv|js|css|log)$/i.test(e.name)){
+          const isText=/\.(txt|md|json|xml|html|csv|js|css|log)$/i.test(e.name);
+          const size=e._data?e._data.uncompressedSize:0;
+          if(isText&&size<=10*1024*1024){
             const t=await e.async('string');
             out.innerHTML='<b class="mono">'+$(e.name)+'</b><div class="mono" style="white-space:pre-wrap">'+$(t.slice(0,8000))+'</div>';
-          }else H.download(blob,e.name.split('/').pop());
+          }else H.download(await e.async('blob'),e.name.split('/').pop());
         },'ghost'));
       });
       out.append(sel,H.row(
@@ -429,9 +464,12 @@ TOOLS['zip-create']=root=>{
   const level=H.range('مستوى الضغط (0 = بدون، 9 = أقصى)',0,9,6);
   multiUI(root,'اسحب الملفات اللي عايز تضغطها','',H.el('<div></div>'),async(files,out)=>{
     busy(out,'جارٍ الضغط…');
-    const zip=new JSZip(),folder=H.val(folderF).trim().replace(/^\/+|\/+$/g,'');
+    const zip=new JSZip();
+    const folder=H.val(folderF).trim().split('/').map(seg=>Core.files.safeName(seg))
+      .filter(seg=>seg&&seg!=='file').join('/');
     const rootDir=folder?zip.folder(folder):zip,used=new Set();
-    files.forEach(f=>{let n=f.name,i=2;while(used.has(n))n=base(f.name)+' ('+i+++').'+ext(f.name);used.add(n);rootDir.file(n,f)});
+    files.forEach(f=>{let n=Core.files.safeName(f.name),i=2;const e=ext(f.name);
+      while(used.has(n))n=base(f.name)+' ('+i+++')'+(e?'.'+e:'');used.add(n);rootDir.file(n,f)});
     const lv=H.numVal(level);
     const blob=await zip.generateAsync({type:'blob',compression:lv?'DEFLATE':'STORE',compressionOptions:{level:lv}},
       m=>busy(out,'جارٍ الضغط… '+Math.round(m.percent)+'%'));

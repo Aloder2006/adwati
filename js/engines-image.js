@@ -54,6 +54,7 @@ window.__gifEncode=gifEncode;
 function gifDecode(buf){const b=new Uint8Array(buf);let p=0;const u16=()=>b[p++]|(b[p++]<<8);
  const sig=String.fromCharCode(...b.slice(0,6));if(!sig.startsWith('GIF'))throw new Error('الملف مش GIF');
  p=6;const W=u16(),H=u16(),packed=b[p++];p+=2;let gct=null;
+ if(!W||!H||W>4096||H>4096||W*H>25e6)throw new Error('أبعاد GIF ضخمة/غير صالحة ('+W+'×'+H+')');
  const readCT=n=>{const t=[];for(let i=0;i<n;i++){t.push([b[p],b[p+1],b[p+2]]);p+=3}return t};
  if(packed&0x80)gct=readCT(1<<((packed&7)+1));
  const frames=[];let gce={delay:100,trans:-1,disposal:0},prev=null;
@@ -66,6 +67,7 @@ function gifDecode(buf){const b=new Uint8Array(buf);let p=0;const u16=()=>b[p++]
    continue}
   if(marker!==0x2C)break;
   const left=u16(),top=u16(),w=u16(),h=u16(),pk=b[p++];
+  if(!w||!h||w>4096||h>4096||frames.length>=500)throw new Error('فريم GIF ضخم أو عدد الفريمات تجاوز 500');
   const ct=(pk&0x80)?readCT(1<<((pk&7)+1)):gct,interlace=!!(pk&0x40);
   const minCode=b[p++];let data=[];let sz;while((sz=b[p++])>0){for(let i=0;i<sz;i++)data.push(b[p++])}
   // LZW decode
@@ -161,7 +163,13 @@ function downloadRow(getCanvas,base,defFmt){const fmt=H.select('صيغة الت�
   H.download(blob,base+'.'+ext);H.toast('اتنزلت ✓ '+H.fmtBytes(blob.size))});
  return H.row(fmt,q,btn)}
 const ACCEPT='image/*,.heic,.heif,.avif,.svg,.ico,.bmp';
-async function loadFile(file){try{return await H.loadImage(file)}catch(e){
+async function loadFile(file){
+ Core.validate.file(file);
+ const type=await Core.files.detectFile(file);
+ const IMG_OK=['png','jpeg','gif','webp','bmp','xml/svg','unknown'];
+ if(!IMG_OK.includes(type))
+  throw new Error('الملف مش صورة فعليًا (المحتوى: '+type+') — الامتداد ممكن يكون مضلّل');
+ try{return await H.loadImage(file)}catch(e){
  if(/heic|heif/i.test(file.name+file.type))throw new Error('متصفحك مش بيدعم فك HEIC/HEIF — جرّب Chrome حديث أو حوّلها من الآيفون لـ JPG الأول');
  if(/avif/i.test(file.name+file.type))throw new Error('متصفحك مش بيدعم فك AVIF — جرّب Chrome/Edge حديث');
  throw new Error('تعذر قراءة الصورة دي في المتصفح')}}
@@ -196,15 +204,17 @@ function multi(root,tool,spec){ // spec {controls,process(items,v)->{canvas|blob
  const ctl=buildControls(spec.controls,()=>{});
  const list=H.el('<p class="muted"></p>');
  const drop=H.drop(spec.accept||ACCEPT,true,spec.label||'اسحب الصور هنا أو اضغط للاختيار (ممكن أكتر من صورة)',async files=>{
-   items=[];preview.innerHTML='';
-   for(const f of files){try{const img=await loadFile(f);items.push({file:f,img,canvas:fromImg(img)});
+   items=[];preview.innerHTML='';let loaded=0;
+   for(const f of files){info.textContent='بيحمّل الصور… '+(++loaded)+'/'+files.length;
+    try{const img=await loadFile(f);items.push({file:f,img,canvas:fromImg(img)});
      const t=scaled(items[items.length-1].canvas,140,Math.max(1,140*img.naturalHeight/img.naturalWidth));t.className='preview';t.title=f.name;preview.append(t);
     }catch(e){info.innerHTML+='<div class="err">'+H.esc(f.name)+': '+H.esc(e.message)+'</div>'}}
    list.textContent=items.length?('اتحمّل '+items.length+' صورة: '+items.map(i=>i.file.name).join('، ')):'';
  });
  const btn=H.btn(spec.btnText||'نفّذ',async()=>{if(!items.length)return H.toast('ارفع صور الأول');
    btn.disabled=true;btn.textContent='شغال…';
-   try{const r=await spec.process(items,ctl.values());
+   try{const r=await spec.process(items,ctl.values(),
+     frac=>{info.textContent='بيعالج… '+Math.round(frac*100)+'%'});
     if(r.canvas){preview.innerHTML='';r.canvas.className='preview';preview.append(r.canvas)}
     if(r.previews){preview.innerHTML='';r.previews.forEach(c=>{c.className='preview';preview.append(c)})}
     if(r.imgEl){preview.innerHTML='';r.imgEl.className='preview';preview.append(r.imgEl)}
@@ -215,7 +225,9 @@ function multi(root,tool,spec){ // spec {controls,process(items,v)->{canvas|blob
    btn.disabled=false;btn.textContent=spec.btnText||'نفّذ'});
  if(spec.note)root.append(H.el(`<p class="muted">${spec.note}</p>`));
  root.append(drop,list,ctl.wrap,H.row(btn),preview,info,extra)}
-async function zipDownload(files,name){const zip=new JSZip();for(const f of files)zip.file(f.name,await f.blob.arrayBuffer());H.download(await zip.generateAsync({type:'blob'}),name)}
+async function zipDownload(files,name){const zip=new JSZip();
+ for(const f of files)zip.file(Core.files.safeName(f.name),await f.blob.arrayBuffer());
+ H.download(await zip.generateAsync({type:'blob'}),name)}
 const baseName=n=>n.replace(/\.[^.]+$/,'');
 /* ---------- single-image tool specs ---------- */
 function textDraw(src,v,top,bottom){const c=clone(src),x=ctx2(c),fs=Math.max(10,Math.round(c.width*(v.size||8)/100));
@@ -302,6 +314,7 @@ function specFor(slug){
  case 'image-resize':case 'batch-resize':return{controls:[['w','number','العرض (بكسل)',800],['h','number','الارتفاع (0=تلقائي)',0],R('pct','أو نسبة % (0=تجاهل)',0,400,0),['keep','check','الحفاظ على النسبة',true]],
   apply:(s,v)=>{let w,h;if(v.pct>0){w=s.width*v.pct/100;h=s.height*v.pct/100}
    else{w=v.w||s.width;h=v.h>0?v.h:(v.keep?s.height*w/s.width:s.height);if(v.keep&&v.h>0){const sc=Math.min(v.w/s.width,v.h/s.height);w=s.width*sc;h=s.height*sc}}
+   if(w>20000||h>20000||w*h>120e6)throw new Error('المقاس المطلوب ضخم جدًا — الحد 20000 بكسل للضلع و120 ميجابكسل');
    const o=scaled(s,Math.max(1,w),Math.max(1,h));return{canvas:o,info:`الأصلي ${s.width}×${s.height} ← الجديد <b>${o.width}×${o.height}</b>`}}};
  case 'image-crop':case 'batch-crop':return{controls:[R('x','من الشمال %',0,90,10),R('y','من فوق %',0,90,10),R('w','العرض %',5,100,80),R('h','الارتفاع %',5,100,80),
    ['ratio','select','نسبة جاهزة (تتجاهل العرض/الارتفاع)',[['free','حرة'],['1:1','1:1 مربع'],['4:3','4:3'],['16:9','16:9'],['9:16','9:16'],['3:4','3:4']],'free']],
@@ -329,7 +342,7 @@ function specFor(slug){
   apply:(s,v)=>{const c=C(s.width,s.height),x=ctx2(c);x.fillStyle=v.bg;x.fillRect(0,0,c.width,c.height);x.drawImage(s,0,0);return c}};
  case 'jpg-to-webp':case 'png-to-webp':return{fmt:'image/webp',note:'ارفع الصورة واضغط «تنزيل الصورة» — هتتنزل WebP بالجودة اللي تختارها تحت.',apply:s=>s};
  case 'svg-to-png':return{accept:'image/svg+xml,.svg',fmt:'image/png',controls:[['w','number','العرض المطلوب (بكسل)',1024],['bg','color','لون الخلفية','#000000'],['transparent','check','خلفية شفافة',true]],
-  apply:(s,v)=>{const w=v.w||1024,h=s.height*w/s.width,c=C(w,h),x=ctx2(c);if(!v.transparent){x.fillStyle=v.bg;x.fillRect(0,0,w,h)}x.drawImage(s,0,0,w,h);return c}};
+  apply:(s,v)=>{const w=Math.min(8192,Math.max(16,v.w||1024)),h=Math.min(8192,s.height*w/s.width),c=C(w,h),x=ctx2(c);if(!v.transparent){x.fillStyle=v.bg;x.fillRect(0,0,w,h)}x.drawImage(s,0,0,w,h);return c}};
  case 'remove-background':case 'remove-white-background':case 'green-screen-remover':return{controls:[
    R('tol','حساسية الإزالة',0,160,slug==='green-screen-remover'?70:42),R('feather','تنعيم الحواف',0,80,18),
    ['mode','select','لون الخلفية',[['corners','من زوايا الصورة'],['white','أبيض'],['green','أخضر (كروما)'],['black','أسود']],slug==='remove-white-background'?'white':slug==='green-screen-remover'?'green':'corners']],
@@ -442,17 +455,24 @@ function batchTool(root,tool){
  const spec=specFor(inner)||specFor('image-convert');
  multi(root,tool,{controls:spec.controls,btnText:'عالج الكل ونزّل ZIP',
   note:'ارفع صور كتير، ظبط الإعدادات، وهيتعالجوا كلهم ويتنزلوا في ملف ZIP واحد.',
-  process:async(items,v)=>{const files=[],previews=[];let fmt='image/png',q=0.92;
+  process:async(items,v,onProgress)=>{const files=[],previews=[],failed=[];let fmt='image/png',q=0.92;
    if(v.fmt)fmt=v.fmt;if(tool.slug==='batch-compress')fmt=v.fmt||'image/jpeg';if(v.q)q=v.q/100;
    const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[fmt];
-   for(const it of items){let r=await spec.apply(clone(it.canvas),v,{img:it.img,file:it.file});
+   const results=await Core.execution.batch(items,async it=>{
+    let r=await spec.apply(clone(it.canvas),v,{img:it.img,file:it.file});
     const c=r.canvas||r;let src=c;
     if(fmt==='image/jpeg'){src=C(c.width,c.height);const x=ctx2(src);x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(c,0,0)}
     const blob=await H.canvasBlob(src,fmt,q);
-    files.push({name:baseName(it.file.name)+'-'+tool.slug.replace('batch-','')+'.'+ext,blob,orig:it.file.size});
-    previews.push(scaled(c,160,Math.max(1,160*c.height/c.width)))}
+    if(!blob)throw new Error('الصيغة مش مدعومة في المتصفح');
+    return{name:baseName(it.file.name)+'-'+tool.slug.replace('batch-','')+'.'+ext,blob,
+      orig:it.file.size,preview:scaled(c,160,Math.max(1,160*c.height/c.width))};
+   },{concurrency:2,onProgress});
+   results.forEach((r,i)=>{if(r.ok){files.push(r.value);previews.push(r.value.preview)}
+    else failed.push(items[i].file.name+': '+r.error.message)});
+   if(!files.length)throw new Error('فشلت معالجة كل الصور — '+failed.join('؛ '));
    const tot=files.reduce((a,f)=>a+f.blob.size,0),orig=files.reduce((a,f)=>a+f.orig,0);
-   return{previews,info:`اتعالج <b>${files.length}</b> صورة — الحجم قبل ${H.fmtBytes(orig)} وبعد ${H.fmtBytes(tot)}.`,
+   return{previews,info:`اتعالج <b>${files.length}</b> صورة — الحجم قبل ${H.fmtBytes(orig)} وبعد ${H.fmtBytes(tot)}.`+
+     (failed.length?`<br><span class="err">فشل ${failed.length}: ${failed.map(x=>H.esc(x)).join('؛ ')}</span>`:''),
     actions:[H.btn('تنزيل الكل ZIP',()=>zipDownload(files,tool.slug+'.zip'))]}}})}
 function combineTool(root,tool){
  multi(root,tool,{controls:[['mode','select','طريقة الدمج',[['h','جنب بعض أفقي'],['v','فوق بعض رأسي'],['grid','شبكة'],['overlay','تراكب بشفافية']],'h'],
@@ -541,18 +561,23 @@ function gifMakerTool(root,tool){
   btnText:'اصنع GIF',label:'ارفع صور الفريمات بالترتيب',
   note:'بيتعمل GIF حقيقي (GIF89a + LZW) محليًا. الألوان بتتقلل لـ 256 لون فممكن تلاحظ تدرج أقل في الصور الفوتوغرافية.',
   process:async(items,v)=>{if(items.length<2)throw new Error('ارفع صورتين على الأقل عشان يبقى فيه حركة');
-   const w=Math.max(16,Math.min(1200,v.width||480)),h=Math.max(1,Math.round(items[0].canvas.height*w/items[0].canvas.width));
+   if(items.length>200)throw new Error('عدد الفريمات كبير زيادة — الحد 200 صورة');
+   const w=Math.max(16,Math.min(1200,v.width||480));
+   const h=Math.max(1,Math.min(1200,Math.round(items[0].canvas.height*w/items[0].canvas.width)));
    const frames=items.map(it=>{const c=C(w,h),x=ctx2(c);x.fillStyle='#000';x.fillRect(0,0,w,h);contain(x,it.canvas,0,0,w,h);return c});
    const delay=v.fps>0?1000/v.fps:v.delay;
    const blob=gifEncode(frames,delay);
-   const img=document.createElement('img');img.src=URL.createObjectURL(blob);img.alt='GIF preview';
+   const img=document.createElement('img');img.src=Core.resources.objectUrl(blob);img.alt='GIF preview';
+   img.onload=()=>Core.resources.revoke(img.src);
    return{imgEl:img,noDownload:true,info:`GIF ${w}×${h} — ${frames.length} فريم — ${H.fmtBytes(blob.size)}`,
     actions:[H.btn('تنزيل GIF',()=>H.download(blob,'animation.gif'))]}}})}
 function gifFramesTool(root,tool){
  const preview=H.el('<div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:10px"></div>'),info=H.out(),extra=H.el('<div style="margin-top:10px"></div>');
  const drop=H.drop('image/gif,.gif',false,'اسحب ملف GIF هنا أو اضغط للاختيار',async files=>{
   preview.innerHTML='';extra.innerHTML='';
-  try{const frames=gifDecode(await files[0].arrayBuffer());
+  try{Core.validate.file(files[0],{maxBytes:64*1024*1024});
+   await Core.files.assertType(files[0],['gif'],'GIF');
+   const frames=gifDecode(await files[0].arrayBuffer());
    frames.forEach((f,i)=>{const t=scaled(f.canvas,180,Math.max(1,180*f.canvas.height/f.canvas.width));t.className='preview';t.title='فريم '+(i+1)+' — '+f.delay+'ms';preview.append(t)});
    info.innerHTML=`اتستخرج <b>${frames.length}</b> فريم — المقاس ${frames[0].canvas.width}×${frames[0].canvas.height} — المدة الكلية ${(frames.reduce((a,f)=>a+f.delay,0)/1000).toFixed(2)} ثانية.`;
    extra.append(H.row(H.btn('تنزيل كل الفريمات ZIP',async()=>{const fs=[];
@@ -582,7 +607,10 @@ function webcamTool(root,tool){
   shot=C(video.videoWidth,video.videoHeight);ctx2(shot).drawImage(video,0,0);
   preview.innerHTML='';const p=clone(shot);p.className='preview';preview.append(p);
   info.innerHTML=`اتلقطت صورة ${shot.width}×${shot.height}.`});
- const stop=H.btn('اقفل الكاميرا',()=>{if(stream)stream.getTracks().forEach(t=>t.stop());video.srcObject=null;info.textContent='الكاميرا اتقفلت.'},'ghost');
+ const stop=H.btn('اقفل الكاميرا',()=>{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;info.textContent='الكاميرا اتقفلت.'},'ghost');
+ new MutationObserver((_,obs)=>{if(!document.body.contains(video)){
+   if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;obs.disconnect()}})
+  .observe(document.body,{childList:true,subtree:true});
  root.append(H.row(start,snap,stop),H.el('<div style="margin-top:14px"></div>'),video,preview,info,
   downloadRow(()=>shot,'webcam-photo','image/png'))}
 function dpiTool(root,tool){

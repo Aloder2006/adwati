@@ -234,7 +234,8 @@ TOOLS['background-generator']=root=>{
       case 'checker':return`background-color: ${a};\nbackground-image: conic-gradient(${b} 25%, transparent 0 50%, ${b} 0 75%, transparent 0);\nbackground-size: ${s*2}px ${s*2}px;`;
     }};
   const renderCode=codeBlock(root,css,'background.css');
-  const render=()=>{preview.style.cssText+=';'+css();renderCode();};
+  const baseCss=preview.style.cssText;
+  const render=()=>{preview.style.cssText=baseCss+';'+css();renderCode();};
   [type,c1,c2,size,angle].forEach(f=>f.addEventListener('input',render));
   root.append(H.row(type,c1,c2),H.row(size,angle),preview);
   render();
@@ -493,7 +494,8 @@ TOOLS['css-pattern-generator']=root=>{
       case 'cross':return`background-color: ${a};\nbackground-image: radial-gradient(circle, ${b} 2px, transparent 2.5px), radial-gradient(circle, ${b} 2px, transparent 2.5px);\nbackground-size: ${s}px ${s}px;\nbackground-position: 0 0, ${s/2}px ${s/2}px;`;
     }};
   const renderCode=codeBlock(root,css,'pattern.css');
-  const render=()=>{preview.style.cssText+=';'+css();renderCode();};
+  const baseCss=preview.style.cssText;
+  const render=()=>{preview.style.cssText=baseCss+';'+css();renderCode();};
   [type,bg,fg,size].forEach(f=>f.addEventListener('input',render));
   root.append(H.row(type,bg,fg),H.row(size),preview);
   render();
@@ -534,7 +536,8 @@ TOOLS['clamp-generator']=root=>{
     ['width','width'],['gap','gap'],['height','height']],'font-size');
   const preview=previewBox(150);preview.style.background='#05080B';
   preview.innerHTML='<div style="color:#fff;font-weight:800">نص معاينة مرن</div>';
-  const clampVal=()=>{const slope=(H.numVal(maxV)-H.numVal(minV))/(H.numVal(maxW)-H.numVal(minW));
+  const clampVal=()=>{const span=(H.numVal(maxW)-H.numVal(minW))||1;
+    const slope=(H.numVal(maxV)-H.numVal(minV))/span;
     const intercept=H.numVal(minV)-slope*H.numVal(minW);
     return`clamp(${(H.numVal(minV)/16).toFixed(3)}rem, ${(intercept/16).toFixed(3)}rem + ${(slope*100).toFixed(3)}vw, ${(H.numVal(maxV)/16).toFixed(3)}rem)`;};
   const renderCode=codeBlock(root,()=>`${H.val(prop)}: ${clampVal()};`,'clamp.css');
@@ -588,7 +591,7 @@ TOOLS['color-extractor']=root=>{
     const colors=Object.values(buckets).sort((a,b)=>b.n-a.n)
       .slice(0,Math.min(24,Math.max(2,H.numVal(count)||8)))
       .map(bk=>rgbToHex(bk.r/bk.n,bk.g/bk.n,bk.b/bk.n));
-    out.innerHTML=`<img class="preview" src="${img.src}" style="max-height:240px;margin-bottom:14px">
+    out.innerHTML=`<img class="preview" src="${canvas.toDataURL('image/png')}" style="max-height:240px;margin-bottom:14px">
       <div style="display:flex;flex-wrap:wrap;gap:10px">${colors.map(c=>swatch(c,84)).join('')}</div>
       <p class="muted">اضغط أي لون لنسخه.</p>
       <div class="mono" style="margin-top:8px">:root{ ${colors.map((c,i)=>`--c${i+1}: ${c};`).join(' ')} }</div>`;
@@ -596,7 +599,12 @@ TOOLS['color-extractor']=root=>{
     out.dataset.colors=JSON.stringify(colors);
   };
   const drop=H.drop('image/*',false,'اسحب صورة هنا لاستخراج ألوانها',async files=>{
-    lastImg=await H.loadImage(files[0]);extract(lastImg);});
+    try{Core.validate.file(files[0]);
+      const type=await Core.files.detectFile(files[0]);
+      if(!['png','jpeg','gif','webp','bmp','xml/svg','unknown'].includes(type))
+        throw new Error('الملف مش صورة فعليًا (المحتوى: '+type+')');
+      lastImg=await H.loadImage(files[0]);extract(lastImg);
+    }catch(e){out.innerHTML='<span class="err">'+esc(e.message)+'</span>'}});
   count.addEventListener('input',()=>{if(lastImg)extract(lastImg);});
   root.append(H.row(count),drop,
     H.row(H.btn('نسخ CSS Variables',()=>{const colors=JSON.parse(out.dataset.colors||'[]');
@@ -637,7 +645,8 @@ TOOLS['color-blindness-simulator']=root=>{
       ctx.putImageData(id,0,0);}
   };
   const drop=H.drop('image/*',false,'أو اسحب صورة لمحاكاتها',async files=>{
-    img=await H.loadImage(files[0]);render();});
+    try{img=await H.loadImage(files[0]);render()}
+    catch(e){H.toast(e.message)}});
   type.addEventListener('change',render);
   root.append(H.row(type),out,drop,H.el('<div style="margin-top:14px"></div>'));
   root.lastElementChild.append(canvas);
@@ -667,7 +676,8 @@ TOOLS['duotone-generator']=root=>{
     ctx.putImageData(id,0,0);
   };
   const drop=H.drop('image/*',false,'اسحب صورة لتحويلها Duotone (أو جرّب المثال)',async files=>{
-    img=await H.loadImage(files[0]);render();});
+    try{img=await H.loadImage(files[0]);render()}
+    catch(e){H.toast(e.message)}});
   [dark,light,contrast].forEach(f=>f.addEventListener('input',render));
   root.append(H.row(dark,light,contrast),drop,H.el('<div style="margin:14px 0"></div>'));
   root.lastElementChild.append(canvas);
@@ -703,7 +713,8 @@ TOOLS['halftone-generator']=root=>{
     }
   };
   const drop=H.drop('image/*',false,'اسحب صورة لتحويلها Halftone (أو جرّب المثال)',async files=>{
-    img=await H.loadImage(files[0]);render();});
+    try{img=await H.loadImage(files[0]);render()}
+    catch(e){H.toast(e.message)}});
   [dot,fg,bg].forEach(f=>f.addEventListener('input',render));
   root.append(H.row(dot,fg,bg),drop,H.el('<div style="margin:14px 0"></div>'));
   root.lastElementChild.append(canvas);
@@ -729,7 +740,8 @@ TOOLS['placeholder-image']=root=>{
     ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.fillText(label(),W/2,Hh/2);};
   const download=async()=>{
-    const W=H.numVal(w),Hh=H.numVal(h);
+    const W=Math.min(4000,Math.max(10,H.numVal(w)||800)),
+          Hh=Math.min(4000,Math.max(10,H.numVal(h)||450));
     if(H.val(format)==='svg'){
       const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${Hh}"><rect width="100%" height="100%" fill="${H.val(bg)}"/><text x="50%" y="50%" fill="${H.val(fg)}" font-family="sans-serif" font-size="${Math.min(W,Hh)/9}" font-weight="bold" text-anchor="middle" dominant-baseline="middle">${esc(label())}</text></svg>`;
       H.downloadText(svg,`placeholder-${W}x${Hh}.svg`,'image/svg+xml');return;}
@@ -780,9 +792,35 @@ TOOLS['font-pairing']=root=>{
 };
 
 function parseSvg(text){
+  if(String(text).length>2_000_000)throw new Error('SVG كبير زيادة للمعاينة (الحد 2MB)');
   const doc=new DOMParser().parseFromString(text,'image/svg+xml');
   if(doc.querySelector('parsererror'))throw new Error('SVG غير صالح');
   return doc;
+}
+/* معاينة آمنة: حذف script/foreignObject ومعالجات الأحداث وروابط javascript:
+   قبل أي innerHTML — ملف SVG غير موثوق كان يقدر ينفذ كود في أصل الموقع */
+function sanitizeSvg(text){
+  const doc=parseSvg(text),svg=doc.querySelector('svg');
+  if(!svg)throw new Error('لا يوجد عنصر svg');
+  doc.querySelectorAll('script,foreignObject,iframe,object,embed,link,meta,base,form')
+    .forEach(el=>el.remove());
+  doc.querySelectorAll('*').forEach(el=>{
+    [...el.attributes].forEach(attr=>{
+      const name=attr.name.toLowerCase(),val=attr.value.trim().toLowerCase();
+      if(name.startsWith('on'))el.removeAttribute(attr.name);
+      else if((name==='href'||name==='xlink:href')&&
+        /^(javascript|data:text\/html|vbscript):/.test(val))el.removeAttribute(attr.name);
+      else if(name==='style'&&/(expression|javascript:|url\s*\(\s*['"]?\s*(javascript|data:text))/i.test(attr.value))
+        el.removeAttribute(attr.name);
+    });
+  });
+  svg.setAttribute('style','max-width:100%;max-height:210px');
+  return new XMLSerializer().serializeToString(svg);
+}
+async function readSvgFile(file){
+  Core.validate.file(file,{maxBytes:10*1024*1024});
+  await Core.files.assertType(file,['xml/svg'],'SVG');
+  return H.readText(file);
 }
 TOOLS['svg-inspector']=root=>{
   const area=H.area('الصق كود SVG هنا','',true,'<svg ...>...</svg>');
@@ -794,7 +832,7 @@ TOOLS['svg-inspector']=root=>{
       doc.querySelectorAll('*').forEach(el=>counts[el.tagName]=(counts[el.tagName]||0)+1);
       const colors=new Set();
       (text.match(/#[0-9a-fA-F]{3,8}\b/g)||[]).forEach(c=>colors.add(c.toUpperCase()));
-      preview.innerHTML=text.replace('<svg','<svg style="max-width:100%;max-height:210px"');
+      preview.innerHTML=sanitizeSvg(text);
       out.innerHTML=kv([
         ['viewBox',esc(svg.getAttribute('viewBox')||'غير محدد')],
         ['width / height',esc((svg.getAttribute('width')||'—')+' / '+(svg.getAttribute('height')||'—'))],
@@ -808,7 +846,8 @@ TOOLS['svg-inspector']=root=>{
     }catch(e){out.innerHTML='<span class="err">'+esc(e.message)+'</span>';preview.innerHTML='';}
   };
   const drop=H.drop('.svg,image/svg+xml',false,'أو اسحب ملف SVG',async files=>{
-    const text=await H.readText(files[0]);area.querySelector('textarea').value=text;inspect(text);});
+    let text;try{text=await readSvgFile(files[0])}catch(e){H.toast(e.message);return}
+    area.querySelector('textarea').value=text;inspect(text);});
   area.addEventListener('input',()=>{const v=H.val(area).trim();if(v)inspect(v);});
   root.append(area,drop,preview,out);
 };
@@ -834,14 +873,15 @@ TOOLS['svg-optimizer']=root=>{
   const run=text=>{
     try{parseSvg(text);optimized=optimizeSvg(text);
       const before=new Blob([text]).size,after=new Blob([optimized]).size;
-      preview.innerHTML=optimized.replace('<svg','<svg style="max-width:100%;max-height:190px"');
+      preview.innerHTML=sanitizeSvg(optimized);
       out.innerHTML=kv([['الحجم قبل',H.fmtBytes(before)],['الحجم بعد',H.fmtBytes(after)],
         ['التوفير',N((1-after/before)*100,1)+'%']])+
         '<div class="mono" style="margin-top:10px;white-space:pre-wrap;word-break:break-all">'+esc(optimized)+'</div>';
     }catch(e){out.innerHTML='<span class="err">'+esc(e.message)+'</span>';}
   };
   const drop=H.drop('.svg,image/svg+xml',false,'أو اسحب ملف SVG',async files=>{
-    const text=await H.readText(files[0]);area.querySelector('textarea').value=text;run(text);});
+    let text;try{text=await readSvgFile(files[0])}catch(e){H.toast(e.message);return}
+    area.querySelector('textarea').value=text;run(text);});
   area.addEventListener('input',()=>{const v=H.val(area).trim();if(v)run(v);});
   root.append(area,drop,preview,
     H.row(H.btn('نسخ المحسّن',()=>optimized&&H.copy(optimized)),
@@ -855,7 +895,7 @@ TOOLS['svg-tools']=root=>{
   const out=H.out();
   const render=()=>{const v=H.val(area).trim();
     try{parseSvg(v);
-      preview.innerHTML=v.replace('<svg','<svg style="max-width:100%;max-height:200px"');
+      preview.innerHTML=sanitizeSvg(v);
       out.innerHTML=kv([['الحجم',H.fmtBytes(new Blob([v]).size)],
         ['Data URI (CSS)',`<span class="mono" style="word-break:break-all">url("data:image/svg+xml,${esc(encodeURIComponent(optimizeSvg(v)).slice(0,90))}…")</span>`]]);
     }catch(e){out.innerHTML='<span class="err">'+esc(e.message)+'</span>';}};
@@ -869,7 +909,8 @@ TOOLS['svg-tools']=root=>{
     img.onerror=()=>H.toast('تعذر تحويل SVG — تأكد من الكود');
     img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(v);};
   const drop=H.drop('.svg,image/svg+xml',false,'أو اسحب ملف SVG',async files=>{
-    area.querySelector('textarea').value=await H.readText(files[0]);render();});
+    try{area.querySelector('textarea').value=await readSvgFile(files[0]);render()}
+    catch(e){H.toast(e.message)}});
   area.addEventListener('input',render);
   root.append(area,drop,H.row(size),preview,
     H.row(H.btn('تنزيل PNG',toPng),
@@ -897,7 +938,7 @@ TOOLS['code-to-image']=root=>{
     const lineH=fs*1.55,charW=fs*0.6;
     const codeW=Math.max(...lines.map(l=>l.length),10)*charW;
     const winW=codeW+56,winH=lines.length*lineH+78;
-    const scale=2;
+    const scale=Math.min(2,8000/Math.max(1,winW+pad*2),8000/Math.max(1,winH+pad*2));
     canvas.width=(winW+pad*2)*scale;canvas.height=(winH+pad*2)*scale;
     const ctx=canvas.getContext('2d');ctx.scale(scale,scale);
     const grad=ctx.createLinearGradient(0,0,winW+pad*2,winH+pad*2);

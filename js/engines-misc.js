@@ -28,7 +28,7 @@ function bizDocHTML(d){
      (d.disc?'<tr><td colspan="4">خصم</td><td>-'+money(d.disc,d.cur)+'</td></tr>':'')+
      (d.taxAmt?'<tr><td colspan="4">ضريبة '+d.taxPct+'%</td><td>'+money(d.taxAmt,d.cur)+'</td></tr>':'')+
      '<tr class="grand"><td colspan="4">الإجمالي المستحق</td><td>'+money(d.total,d.cur)+'</td></tr>'+
-     (d.paid!=null?'<tr><td colspan="4">المدفوع</td><td>'+money(d.paid,d.cur)+'</td></tr><tr><td colspan="4">الباقي</td><td>'+money(Math.max(0,d.paid-d.total),d.cur)+'</td></tr>':'');
+     (d.paid!=null?'<tr><td colspan="4">المدفوع</td><td>'+money(d.paid,d.cur)+'</td></tr><tr><td colspan="4">الباقي</td><td>'+money(Math.max(0,d.total-d.paid),d.cur)+'</td></tr>':'');
   return '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>'+$(d.title)+' '+$(d.number)+'</title>'+
   '<style>body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;color:#111;margin:40px;line-height:1.7}'+
   'h1{margin:0;font-size:30px}.en{color:#666;letter-spacing:2px}.head{display:flex;justify-content:space-between;border-bottom:3px solid #2b7de0;padding-bottom:16px}'+
@@ -97,7 +97,7 @@ async function bizDocPDF(d){
     if(d.disc)totRow('خصم','-'+money(d.disc,d.cur));
     if(d.taxAmt)totRow('ضريبة '+d.taxPct+'%',money(d.taxAmt,d.cur));
     totRow('الإجمالي المستحق',money(d.total,d.cur),true);
-    if(d.paid!=null){totRow('المدفوع',money(d.paid,d.cur));totRow('الباقي',money(Math.max(0,d.paid-d.total),d.cur))}}
+    if(d.paid!=null){totRow('المدفوع',money(d.paid,d.cur));totRow('الباقي',money(Math.max(0,d.total-d.paid),d.cur))}}
   if(d.words){y+=10;wrap('المبلغ بالحروف: '+d.words,W-2*M,27,true).forEach(ln=>{txt(ln,W-M,y,27,true);y+=38})}
   if(d.notes){y+=16;txt('ملاحظات:',W-M,y,27,true,'#2b7de0');y+=40;
     String(d.notes).split('\n').forEach(ln=>wrap(ln,W-2*M,26).forEach(w=>{if(y>Hh-M){newPage();y=M+40}txt(w,W-M,y,26,false,'#333');y+=36}))}
@@ -136,7 +136,8 @@ function businessTool(root,tool){
   };
   const collect=()=>{
     const items=[...itemsBox.children].map(r=>r._get()).filter(i=>i.desc||i.price);
-    const sub=items.reduce((s,i)=>s+i.qty*i.price,0);
+    const sub=Number(items.reduce((acc,i)=>
+      Core.math.decimal('add',acc,Core.math.decimal('mul',String(i.qty),String(i.price))),'0'));
     const disc=Math.min(H.numVal(discF),sub),taxPct=H.numVal(taxF);
     const taxAmt=(sub-disc)*taxPct/100,total=sub-disc+taxAmt;
     return{title:cfg.title,en:cfg.en,number:H.val(numF),date:H.val(dateF),due:H.val(dueF),
@@ -151,7 +152,7 @@ function businessTool(root,tool){
       ?'إجمالي الكمية: <b>'+d.items.reduce((s,i)=>s+i.qty,0)+'</b> — إجمالي الوزن: <b>'+d.items.reduce((s,i)=>s+i.qty*i.price,0).toFixed(2)+' كجم</b>'
       :'الفرعي: <b>'+money(d.sub,d.cur)+'</b>'+(d.disc?' — خصم: '+money(d.disc,d.cur):'')+
        (d.taxAmt?' — ضريبة: '+money(d.taxAmt,d.cur):'')+' — <span class="big-num" style="font-size:24px">'+money(d.total,d.cur)+'</span>'+
-       (d.paid!=null?' — الباقي: <b>'+money(Math.max(0,d.paid-d.total),d.cur)+'</b>':'');
+       (d.paid!=null?' — الباقي: <b>'+money(Math.max(0,d.total-d.paid),d.cur)+'</b>':'');
   }
   (cfg.items||[['',1,0]]).forEach(it=>addItem(...it));
   [taxF,discF,curF,...(paidF?[paidF]:[])].forEach(f=>f.querySelector('input,select').oninput=refresh);
@@ -166,6 +167,7 @@ function businessTool(root,tool){
       H.btn('معاينة وطباعة',()=>{
         const d=collect(),fr=document.createElement('iframe');
         fr.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0;background:#fff;z-index:999';
+        fr.setAttribute('sandbox','allow-scripts allow-modals');
         fr.srcdoc=bizDocHTML(d)+'<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>';
         const close=H.btn('إغلاق المعاينة ✕',()=>{fr.remove();close.remove()},'danger');
         close.style.cssText='position:fixed;top:14px;left:14px;z-index:1000';
@@ -235,6 +237,7 @@ function textCryptoTool(root,encrypt){
       try{
         const p=H.val(pw);if(!p)throw new Error('اكتب كلمة السر');
         if(encrypt&&H.val(pw2)!==p)throw new Error('تأكيد كلمة السر مش مطابق');
+        Core.validate.text(H.val(area),'النص');
         out.textContent='جارٍ العمل…';
         if(encrypt){result='ENC1:'+b64big(await encryptBytes(enc.encode(H.val(area)),p))}
         else{const s=H.val(area).trim().replace(/^ENC1:/,'');result=dec.decode(await decryptBytes(unb64(s),p))}
@@ -258,6 +261,7 @@ function fileCryptoTool(root,encrypt){
         if(!file)throw new Error('اختر ملف الأول');
         const p=H.val(pw);if(!p)throw new Error('اكتب كلمة السر');
         if(encrypt&&H.val(pw2)!==p)throw new Error('تأكيد كلمة السر مش مطابق');
+        Core.validate.file(file);
         out.textContent='جارٍ العمل… (الملفات الكبيرة بتاخد وقت)';
         const data=new Uint8Array(await file.arrayBuffer());
         if(encrypt){const ct=await encryptBytes(data,p);
@@ -285,14 +289,15 @@ PRIV['hash-generator']=root=>{
     out.innerHTML='<table>'+rows.map(r=>'<tr><th>'+r[0]+'</th><td class="mono">'+r[1]+'</td></tr>').join('')+'</table>';
   };
   root.append(area,H.drop('',false,'أو اسحب ملف لحساب بصماته',async fs=>{
-      try{out.textContent='جارٍ الحساب…';await run(new Uint8Array(await fs[0].arrayBuffer()));
+      try{Core.validate.file(fs[0]);
+        out.textContent='جارٍ الحساب…';await run(new Uint8Array(await fs[0].arrayBuffer()));
         out.innerHTML='<b>'+$(fs[0].name)+'</b> — '+H.fmtBytes(fs[0].size)+out.innerHTML}catch(e){err(out,e)}}),
     H.row(H.btn('احسب بصمات النص',async()=>{try{await run(enc.encode(H.val(area)))}catch(e){err(out,e)}}),
       H.btn('نسخ الكل',()=>last&&H.copy(last),'ghost')),out);
 };
 PRIV['jwt-generator']=root=>{
   const payload=H.area('Payload (JSON)',JSON.stringify({sub:'1234567890',name:'Abdulrahman',iat:Math.floor(Date.now()/1000)},null,2),true);
-  const secret=H.text('السر (Secret)','your-256-bit-secret');
+  const secret=H.field('السر (Secret)','<input type="password" value="your-256-bit-secret" autocomplete="off">');
   const expMin=H.number('ينتهي بعد (دقيقة، 0 = بدون exp)',60);
   const out=H.out();let token='';
   const b64url=bytes=>b64big(bytes).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
@@ -505,15 +510,16 @@ PRIV['vcard-qr']=root=>{
   const name=H.text('الاسم الكامل',''),phone=H.text('الهاتف',''),email=H.text('البريد',''),
         org=H.text('الشركة / الجهة',''),title=H.text('المسمى الوظيفي',''),url=H.text('الموقع',''),
         addr=H.text('العنوان','');
+  const escV=s=>String(s).replace(/\\/g,'\\\\').replace(/\r?\n/g,'\\n').replace(/,/g,'\\,').replace(/;/g,'\\;');
   const build=()=>{
     if(!H.val(name))throw new Error('اكتب الاسم');
-    const L=['BEGIN:VCARD','VERSION:3.0','FN:'+H.val(name),'N:'+H.val(name)+';;;;'];
-    if(H.val(org))L.push('ORG:'+H.val(org));
-    if(H.val(title))L.push('TITLE:'+H.val(title));
-    if(H.val(phone))L.push('TEL;TYPE=CELL:'+H.val(phone));
-    if(H.val(email))L.push('EMAIL:'+H.val(email));
-    if(H.val(url))L.push('URL:'+H.val(url));
-    if(H.val(addr))L.push('ADR:;;'+H.val(addr)+';;;;');
+    const L=['BEGIN:VCARD','VERSION:3.0','FN:'+escV(H.val(name)),'N:'+escV(H.val(name))+';;;;'];
+    if(H.val(org))L.push('ORG:'+escV(H.val(org)));
+    if(H.val(title))L.push('TITLE:'+escV(H.val(title)));
+    if(H.val(phone))L.push('TEL;TYPE=CELL:'+escV(H.val(phone)));
+    if(H.val(email))L.push('EMAIL:'+escV(H.val(email)));
+    if(H.val(url))L.push('URL:'+escV(H.val(url)));
+    if(H.val(addr))L.push('ADR:;;'+escV(H.val(addr))+';;;;');
     L.push('END:VCARD');return L.join('\n');
   };
   qrTool(root,build,[H.row(name,phone),H.row(email,org),H.row(title,url),H.row(addr)],'أنشئ QR بطاقة الاتصال');
@@ -536,13 +542,21 @@ PRIV['qr-scanner']=root=>{
   }
   const detector=new BarcodeDetector({formats:['qr_code','ean_13','ean_8','upc_a','code_128','code_39','data_matrix','aztec','pdf417']});
   root.append(H.drop('image/*',false,'اسحب صورة فيها QR / باركود',async fs=>{
-      try{out.textContent='جارٍ المسح…';const bmp=await createImageBitmap(fs[0]);show(await detector.detect(bmp))}
+      try{Core.validate.file(fs[0]);
+        const type=await Core.files.detectFile(fs[0]);
+        if(!['png','jpeg','gif','webp','bmp','unknown'].includes(type))
+          throw new Error('الملف مش صورة فعليًا (المحتوى: '+type+')');
+        out.textContent='جارٍ المسح…';
+        const bmp=await createImageBitmap(fs[0]);
+        try{show(await detector.detect(bmp))}finally{if(bmp.close)bmp.close()}}
       catch(e){err(out,e)}}),
     H.row(H.btn('مسح بالكاميرا',async()=>{
         try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
           video.srcObject=stream;video.style.display='block';await video.play();
           out.textContent='وجّه الكاميرا للكود…';
-          timer=setInterval(async()=>{try{const r=await detector.detect(video);
+          timer=setInterval(async()=>{
+            if(!document.body.contains(video)){stop();return}
+            try{const r=await detector.detect(video);
             if(r.length){stop();show(r);H.toast('اتمسح ✓')}}catch(e){}},400);
         }catch(e){err(out,new Error('تعذر فتح الكاميرا: '+e.message))}
       }),H.btn('إيقاف الكاميرا',stop,'ghost')),video,out);

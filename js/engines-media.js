@@ -23,7 +23,10 @@ function wavBlob(buffer,bits){bits=bits||16;const nCh=buffer.numberOfChannels,sr
 window.__wavBlob=wavBlob;
 function makeBuffer(channels,sr){const len=channels[0].length;const b=new OfflineAudioContext(channels.length,len,sr);
  const buf=b.createBuffer(channels.length,len,sr);channels.forEach((ch,i)=>buf.copyToChannel(ch,i));return buf}
-async function decodeFile(file){const ctx=audioCtx();if(ctx.state==='suspended')await ctx.resume();
+async function decodeFile(file){
+ // فك الترميز بيحمّل الملف كله + PCM في الذاكرة — حد صريح بدل تجميد التبويب
+ Core.validate.file(file,{maxBytes:500*1024*1024});
+ const ctx=audioCtx();if(ctx.state==='suspended')await ctx.resume();
  return await ctx.decodeAudioData(await file.arrayBuffer())}
 async function renderOffline(buffer,opts){opts=opts||{};
  const start=opts.start||0,end=opts.end!==undefined?Math.min(opts.end,buffer.duration):buffer.duration;
@@ -121,8 +124,10 @@ function buildControls(specs,onChange){const wrap=H.el('<div></div>'),fields={};
  const values=()=>{const v={};for(const k in fields){const inp=fields[k].querySelector('input,select,textarea');
    v[k]=inp.type==='checkbox'?inp.checked:(inp.type==='range'||inp.type==='number'?parseFloat(inp.value)||0:inp.value)}return v};
  return{wrap,values,fields}}
-function audioResult(area,buffer,name,infoHtml){area.innerHTML='';
- const blob=wavBlob(buffer,16),url=URL.createObjectURL(blob);
+function audioResult(area,buffer,name,infoHtml){
+ if(area._url)Core.resources.revoke(area._url);
+ area.innerHTML='';
+ const blob=wavBlob(buffer,16),url=Core.resources.objectUrl(blob);area._url=url;
  const audio=H.el(`<audio controls src="${url}" style="width:100%"></audio>`);
  area.append(audio,H.row(
   H.btn('تنزيل WAV',()=>H.download(blob,name+'.wav')),
@@ -135,8 +140,11 @@ function audioTool(root,tool,spec){ // spec {controls,process(buffer,v,file)->{b
  const ctl=buildControls(spec.controls,()=>{});
  const drop=H.drop(spec.accept||'audio/*,video/mp4,video/webm,.mp3,.wav,.ogg,.m4a,.flac,.aac',!!spec.multiple,
   spec.label||(spec.multiple?'اسحب ملفات الصوت هنا أو اضغط للاختيار':'اسحب ملف الصوت هنا أو اضغط للاختيار'),
-  async fs=>{files=fs;buffers=[];info.innerHTML='بيفك ترميز الصوت…';
-   try{for(const f of fs)buffers.push(await decodeFile(f));
+  async fs=>{files=fs;buffers=[];
+   try{for(let i=0;i<fs.length;i++){
+     info.textContent='بيفك ترميز الصوت… '+(i+1)+'/'+fs.length+' — '+fs[i].name;
+     try{buffers.push(await decodeFile(fs[i]))}
+     catch(e){throw new Error(fs[i].name+': '+e.message)}}
     const b=buffers[0];
     info.innerHTML=fs.map((f,i)=>`${H.esc(f.name)} — ${fmtDur(buffers[i].duration)} — ${buffers[i].sampleRate}Hz — ${buffers[i].numberOfChannels} قناة — ${H.fmtBytes(f.size)}`).join('<br>');
     if(spec.onLoad)spec.onLoad(buffers,files,ctl);
@@ -272,11 +280,12 @@ function audioSpec(slug){
 /* ---------- generators ---------- */
 function generatorTool(root,tool){
  const slug=tool.slug,area=H.el('<div style="margin-top:14px"></div>');
+ const capDur=v=>{v.dur=Math.min(600,Math.max(0.1,v.dur||1));return v};
  let specs=[],gen=null;
  if(slug==='tone-generator'){specs=[['freq','number','التردد (Hz)',440],['dur','number','المدة (ثانية)',3],
    ['wave','select','شكل الموجة',[['sine','جيبية'],['square','مربعة'],['sawtooth','منشارية'],['triangle','مثلثة']],'sine'],
    ['vol','range','مستوى الصوت %',1,100,60],['fade','check','تلاشي عند الطرفين',true]];
-  gen=v=>{const sr=44100,len=Math.round(sr*v.dur),o=new Float32Array(len);
+  gen=v=>{capDur(v);v.freq=Math.min(20000,Math.max(1,v.freq||440));const sr=44100,len=Math.round(sr*v.dur),o=new Float32Array(len);
    for(let i=0;i<len;i++){const t=i/sr,ph=(v.freq*t)%1;let s;
     if(v.wave==='sine')s=Math.sin(2*Math.PI*v.freq*t);
     else if(v.wave==='square')s=ph<0.5?1:-1;
@@ -287,7 +296,9 @@ function generatorTool(root,tool){
    return{buffer:makeBuffer([o],sr),info:`نغمة ${v.freq}Hz ${v.wave} لمدة ${v.dur}ث.`}}}
  else if(slug==='dtmf-generator'){specs=[['digits','text','الأرقام (0-9 * #)','0123456789'],['toneMs','number','مدة كل نغمة (ms)',180],['gapMs','number','فاصل (ms)',90],['vol','range','مستوى الصوت %',1,100,60]];
   gen=v=>{const map={'1':[697,1209],'2':[697,1336],'3':[697,1477],'4':[770,1209],'5':[770,1336],'6':[770,1477],'7':[852,1209],'8':[852,1336],'9':[852,1477],'*':[941,1209],'0':[941,1336],'#':[941,1477]};
-   const digits=[...String(v.digits)].filter(d=>map[d]);if(!digits.length)throw new Error('اكتب أرقام صالحة');
+   const digits=[...String(v.digits)].filter(d=>map[d]).slice(0,500);
+   v.toneMs=Math.min(5000,Math.max(10,v.toneMs||180));v.gapMs=Math.min(5000,Math.max(0,v.gapMs||90));
+   if(!digits.length)throw new Error('اكتب أرقام صالحة');
    const sr=44100,toneLen=Math.round(sr*v.toneMs/1000),gapLen=Math.round(sr*v.gapMs/1000);
    const o=new Float32Array(digits.length*(toneLen+gapLen));
    digits.forEach((d,di)=>{const[f1,f2]=map[d],base=di*(toneLen+gapLen);
@@ -295,13 +306,13 @@ function generatorTool(root,tool){
      o[base+i]=(Math.sin(2*Math.PI*f1*t)+Math.sin(2*Math.PI*f2*t))/2*v.vol/100*env}});
    return{buffer:makeBuffer([o],sr),info:`نغمات DTMF للأرقام: ${digits.join(' ')}`}}}
  else if(slug==='binaural-beats'){specs=[['base','number','التردد الأساسي (Hz)',200],['beat','number','فرق النبض (Hz)',10],['dur','number','المدة (ثانية)',30],['vol','range','مستوى الصوت %',1,100,50]];
-  gen=v=>{const sr=44100,len=Math.round(sr*v.dur),L=new Float32Array(len),Rr=new Float32Array(len);
+  gen=v=>{capDur(v);const sr=44100,len=Math.round(sr*v.dur),L=new Float32Array(len),Rr=new Float32Array(len);
    for(let i=0;i<len;i++){const t=i/sr,env=Math.min(1,i/(sr*0.5),(len-i)/(sr*0.5));
     L[i]=Math.sin(2*Math.PI*v.base*t)*v.vol/100*env;
     Rr[i]=Math.sin(2*Math.PI*(v.base+v.beat)*t)*v.vol/100*env}
    return{buffer:makeBuffer([L,Rr],sr),info:`نبض ثنائي ${v.beat}Hz (شمال ${v.base}Hz — يمين ${v.base+v.beat}Hz). اسمع بسماعات.`}}}
  else if(slug==='noise-generator'){specs=[['type','select','نوع الضوضاء',[['white','بيضاء'],['pink','وردية'],['brown','بنية']],'white'],['dur','number','المدة (ثانية)',5],['vol','range','مستوى الصوت %',1,100,50],['stereo','check','ستيريو',false]];
-  gen=v=>{const sr=44100,len=Math.round(sr*v.dur);
+  gen=v=>{capDur(v);const sr=44100,len=Math.round(sr*v.dur);
    const make=()=>{const o=new Float32Array(len);let b0=0,b1=0,b2=0,last=0;
     for(let i=0;i<len;i++){const w=Math.random()*2-1;let s;
      if(v.type==='white')s=w;
@@ -312,7 +323,7 @@ function generatorTool(root,tool){
    return{buffer:makeBuffer(v.stereo?[make(),make()]:[make()],sr),info:`ضوضاء ${v.type} لمدة ${v.dur}ث.`}}}
  else if(slug==='frequency-sweep'){specs=[['from','number','من (Hz)',20],['to','number','إلى (Hz)',20000],['dur','number','المدة (ثانية)',10],
    ['mode','select','النوع',[['log','لوغاريتمي'],['lin','خطي']],'log'],['vol','range','مستوى الصوت %',1,100,50]];
-  gen=v=>{const sr=44100,len=Math.round(sr*v.dur),o=new Float32Array(len);let phase=0;
+  gen=v=>{capDur(v);v.from=Math.min(20000,Math.max(1,v.from||20));v.to=Math.min(20000,Math.max(1,v.to||20000));const sr=44100,len=Math.round(sr*v.dur),o=new Float32Array(len);let phase=0;
    for(let i=0;i<len;i++){const t=i/len;
     const f=v.mode==='log'?v.from*Math.pow(v.to/v.from,t):v.from+(v.to-v.from)*t;
     phase+=2*Math.PI*f/sr;const env=Math.min(1,i/(sr*0.05),(len-i)/(sr*0.05));
@@ -343,9 +354,11 @@ function recorderTool(root,tool){
    rec.onstop=()=>{clearInterval(timerInt);
     const blob=new Blob(chunks,{type:rec.mimeType||'video/webm'});
     const ext=blob.type.includes('mp4')?'mp4':'webm';
+    if(area._url)Core.resources.revoke(area._url);
     area.innerHTML='';
     const el=document.createElement(isScreen||isWebcam?'video':'audio');
-    el.controls=true;el.src=URL.createObjectURL(blob);el.className='preview';el.style.maxWidth='100%';
+    el.controls=true;el.src=Core.resources.objectUrl(blob);area._url=el.src;
+    el.className='preview';el.style.maxWidth='100%';
     area.append(el,H.row(H.btn('تنزيل التسجيل ('+ext.toUpperCase()+')',()=>H.download(blob,slug+'.'+ext))));
     if(slug==='voice-recorder')area.append(H.row(H.btn('تحويل لـ WAV وتنزيله',async()=>{
       try{const buf=await decodeFile(new File([blob],'rec.'+ext));H.download(wavBlob(buf,16),'voice-recording.wav')}
@@ -356,16 +369,24 @@ function recorderTool(root,tool){
    timerInt=setInterval(()=>{status.textContent='بيسجّل… '+((Date.now()-startT)/1000).toFixed(1)+' ثانية'},100);
    if(isScreen)stream.getVideoTracks()[0].onended=()=>{if(rec&&rec.state!=='inactive')rec.stop()};
   }catch(e){info.innerHTML='<span class="err">تعذر بدء التسجيل: '+H.esc(e.message)+'</span>'}}
+ new MutationObserver((_,obs)=>{if(!document.body.contains(status)){
+   clearInterval(timerInt);
+   if(rec&&rec.state!=='inactive')try{rec.stop()}catch(e){}
+   if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;obs.disconnect()}})
+  .observe(document.body,{childList:true,subtree:true});
  root.append(H.row(H.btn(isScreen?'ابدأ تسجيل الشاشة':isWebcam?'ابدأ تسجيل الكاميرا':'ابدأ التسجيل الصوتي',start),
    H.btn('أوقف التسجيل',()=>{if(rec&&rec.state!=='inactive')rec.stop();else H.toast('مفيش تسجيل شغال')},'danger')),
   status,isScreen||isWebcam?video:H.el('<span></span>'),area,info)}
 /* ---------- video tools ---------- */
 function pickMime(){return['video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']
  .find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||''}
-function loadVideoFile(file){return new Promise((res,rej)=>{const v=document.createElement('video');
- v.preload='auto';v.playsInline=true;v.src=URL.createObjectURL(file);
- v.onloadedmetadata=()=>res(v);v.onerror=()=>rej(new Error('تعذر قراءة الفيديو في المتصفح ده'));
- setTimeout(()=>rej(new Error('انتهت مهلة قراءة الفيديو')),20000)})}
+function loadVideoFile(file){
+ Core.validate.file(file,{maxBytes:1024*1024*1024});
+ return new Promise((res,rej)=>{const v=document.createElement('video');
+ v.preload='auto';v.playsInline=true;v.src=Core.resources.objectUrl(file);v._url=v.src;
+ const timer=setTimeout(()=>rej(new Error('انتهت مهلة قراءة الفيديو')),20000);
+ v.onloadedmetadata=()=>{clearTimeout(timer);res(v)};
+ v.onerror=()=>{clearTimeout(timer);rej(new Error('تعذر قراءة الفيديو في المتصفح ده'))}})}
 function seekVideo(v,t){return new Promise(res=>{const done=()=>{v.removeEventListener('seeked',done);res()};
  v.addEventListener('seeked',done);v.currentTime=Math.min(t,Math.max(0,v.duration-0.05));
  setTimeout(done,3000)})}
@@ -388,7 +409,8 @@ function videoTool(root,tool){
  else if(slug==='video-inspector')specs=[];
  const ctl=buildControls(specs,()=>{});
  const drop=H.drop('video/*,.mp4,.webm,.mov,.mkv,.avi',false,'اسحب ملف الفيديو هنا أو اضغط للاختيار',async fs=>{
-  file=fs[0];try{video=await loadVideoFile(file);video.controls=true;video.className='preview';video.style.maxWidth='100%';
+  file=fs[0];try{if(video&&video._url)Core.resources.revoke(video._url);
+   video=await loadVideoFile(file);video.controls=true;video.className='preview';video.style.maxWidth='100%';
    preview.innerHTML='';preview.append(video);
    info.innerHTML=`${H.esc(file.name)} — ${video.videoWidth}×${video.videoHeight} — المدة ${fmtDur(video.duration)} — ${H.fmtBytes(file.size)}`;
   }catch(e){info.innerHTML='<span class="err">'+H.esc(e.message)+'</span>'}});
@@ -397,7 +419,8 @@ function videoTool(root,tool){
   let outW=vw,outH=vh,sx=0,sy=0,sw=vw,sh=vh,rate=1,start=0,end=video.duration,bitrate=4000000,rotate=0;
   if(slug==='video-trim'){start=v.start||0;end=v.end>0?Math.min(v.end,video.duration):video.duration}
   if(slug==='video-speed')rate=v.rate;
-  if(slug==='video-resize'){outW=Math.max(16,v.w||vw);outH=v.h>0?v.h:Math.round(vh*outW/vw)}
+  if(slug==='video-resize'){outW=Math.min(3840,Math.max(16,v.w||vw));
+   outH=Math.min(2160,v.h>0?v.h:Math.round(vh*outW/vw))}
   if(slug==='video-crop'){sx=vw*v.x/100;sy=vh*v.y/100;sw=Math.min(vw-sx,vw*v.w/100);sh=Math.min(vh-sy,vh*v.h/100);outW=Math.round(sw);outH=Math.round(sh)}
   if(slug==='video-rotate'){rotate=+v.deg;if(Math.abs(rotate)===90){outW=vh;outH=vw}}
   if(slug==='video-compress'){outW=Math.round(vw*v.scale/100);outH=Math.round(vh*v.scale/100);bitrate=v.mbps*1e6}
@@ -459,7 +482,7 @@ function videoTool(root,tool){
       <tr><th>ترميز MP4 في المتصفح</th><td>${pickMime().includes('mp4')?'مدعوم':'مش مدعوم — التصدير هيبقى WebM'}</td></tr></table>`;
      area.append(inf);
     }else if(slug==='video-frames'||slug==='video-thumbnails'){
-     const count=Math.max(1,Math.min(60,v.count||8)),w=Math.max(64,v.w||640),h=Math.round(video.videoHeight*w/video.videoWidth);
+     const count=Math.max(1,Math.min(60,v.count||8)),w=Math.min(1920,Math.max(64,v.w||640)),h=Math.round(video.videoHeight*w/video.videoWidth);
      const files=[],thumbs=[];video.pause();
      for(let i=0;i<count;i++){const t=video.duration*(i+0.5)/count;
       await seekVideo(video,t);const c=C(w,h);c.getContext('2d').drawImage(video,0,0,w,h);
@@ -472,21 +495,25 @@ function videoTool(root,tool){
        H.download(await zip.generateAsync({type:'blob'}),slug+'.zip')})));
      info.innerHTML=`اتستخرج <b>${count}</b> صورة بمقاس ${w}×${h}.`;
     }else if(slug==='video-to-gif'||slug==='gif-maker-media'){
-     const start=v.start||0,dur=Math.min(v.dur||3,video.duration-start),fps=Math.max(1,Math.min(24,v.fps||10));
+     const start=v.start||0,dur=Math.min(v.dur||3,30,video.duration-start),fps=Math.max(1,Math.min(24,v.fps||10));
+     if(dur<=0)throw new Error('نقطة البداية بعد نهاية الفيديو');
      const w=Math.max(64,Math.min(800,v.w||420)),h=Math.round(video.videoHeight*w/video.videoWidth);
      const n=Math.max(2,Math.round(dur*fps)),frames=[];video.pause();
      for(let i=0;i<n;i++){await seekVideo(video,start+i/fps);
       const c=C(w,h);c.getContext('2d').drawImage(video,0,0,w,h);frames.push(c);
       info.textContent=`بيجمع فريمات GIF… ${i+1}/${n}`}
      const blob=gifEncode(frames,1000/fps);
+     if(area._url)Core.resources.revoke(area._url);
      area.innerHTML='';const img=document.createElement('img');
-     img.src=URL.createObjectURL(blob);img.className='preview';img.alt='GIF';
+     img.src=Core.resources.objectUrl(blob);area._url=img.src;img.className='preview';img.alt='GIF';
      area.append(img,H.row(H.btn('تنزيل GIF',()=>H.download(blob,baseName(file.name)+'.gif'))));
      info.innerHTML=`GIF ${w}×${h} — ${n} فريم عند ${fps}fps — ${H.fmtBytes(blob.size)}. الألوان 256 لون كحد أقصى لصيغة GIF.`;
     }else{
      const r=await processRealtime(v);
+     if(area._url)Core.resources.revoke(area._url);
      area.innerHTML='';const out=document.createElement('video');
-     out.controls=true;out.src=URL.createObjectURL(r.blob);out.className='preview';out.style.maxWidth='100%';
+     out.controls=true;out.src=Core.resources.objectUrl(r.blob);area._url=out.src;
+     out.className='preview';out.style.maxWidth='100%';
      area.append(out,H.row(H.btn(`تنزيل الفيديو (${r.ext.toUpperCase()})`,()=>H.download(r.blob,baseName(file.name)+'-'+slug+'.'+r.ext))));
      info.innerHTML=`خلص في ${r.took.toFixed(1)}ث — النتيجة ${r.w}×${r.h} — ${H.fmtBytes(r.blob.size)} (الأصلي ${H.fmtBytes(file.size)}) — الصيغة <b>${r.ext.toUpperCase()}</b>${r.ext==='webm'?' لأن متصفحك مش بيدعم ترميز MP4 محليًا':''}. المعالجة بتتم في الزمن الحقيقي أثناء التشغيل.`;
     }

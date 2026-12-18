@@ -9,28 +9,18 @@ function detectDelim(text){
   return Object.entries(counts).sort((a,b)=>b[1]-a[1])[0][0];
 }
 function parseCSV(text,delim){
-  delim=delim||detectDelim(text);
-  const rows=[];let row=[],cell='',inQ=false;
-  const src=text.replace(/\r\n/g,'\n').replace(/\r/g,'\n');
-  for(let i=0;i<src.length;i++){
-    const ch=src[i];
-    if(inQ){
-      if(ch==='"'){if(src[i+1]==='"'){cell+='"';i++;}else inQ=false;}
-      else cell+=ch;
-    }else if(ch==='"'&&cell==='')inQ=true;
-    else if(ch===delim){row.push(cell);cell='';}
-    else if(ch==='\n'){row.push(cell);rows.push(row);row=[];cell='';}
-    else cell+=ch;
-  }
-  if(cell!==''||row.length){row.push(cell);rows.push(row);}
-  return{rows:rows.filter(r=>!(r.length===1&&r[0]==='')),delim};
+  const parsed=Core.parseCSV(text,{delimiter:delim||detectDelim(text),headers:false});
+  return{rows:parsed.rows.filter(r=>!(r.length===1&&r[0]==='')),delim:parsed.delimiter};
 }
 const escCell=(v,delim,quoteAll)=>{
-  const t=v===null||v===undefined?'':String(v);
-  return quoteAll||t.includes(delim)||/["\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;
+  let t=v===null||v===undefined?'':String(v);
+  if(/^[=+\-@\t\r]/.test(t))t="'"+t; /* formula-injection guard, same as Core */
+  return quoteAll||t.includes(delim)||/["\n\r]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;
 };
 function serialize(headers,rows,delim=',',quoteAll=false){
-  return[headers,...rows].map(r=>r.map(c=>escCell(c,delim,quoteAll)).join(delim)).join('\n');
+  if(quoteAll||new Set(headers).size!==headers.length)
+    return[headers,...rows].map(r=>r.map(c=>escCell(c,delim,quoteAll)).join(delim)).join('\n');
+  return Core.stringifyCSV(headers,rows,{delimiter:delim});
 }
 function splitHeader(allRows,hasHeader){
   if(!allRows.length)return{headers:[],rows:[]};
@@ -112,7 +102,7 @@ function csvTool(root,cfg){
       note.textContent=r.note||((r.rows||rows).length+' صف × '+(r.headers||headers).length+' عمود');
       out.innerHTML=(r.html||'')+tableHTML(r.headers||headers,r.rows||rows);
     }catch(e){
-      resultText='';note.innerHTML='<span class="err">خطأ: '+H.esc(e.message)+'</span>';out.innerHTML='';
+      resultText='';note.innerHTML='<span class="err">خطأ: '+H.esc(e.userMessage||e.message)+'</span>';out.innerHTML='';
     }
   }
   run();
@@ -146,10 +136,11 @@ TOOLS['csv-analyzer']=root=>csvTool(root,{run:(headers,rows)=>{
     const nums=filled.map(Number).filter(x=>!isNaN(x));
     const freq={};filled.forEach(x=>freq[x]=(freq[x]||0)+1);
     const top=Object.entries(freq).sort((a,b)=>b[1]-a[1])[0];
+    const numStats=nums.length?Core.math.stats(nums):null;
     const st={h,type:inferType(vals),filled:filled.length,missing:vals.length-filled.length,
       unique:new Set(filled).size,
-      min:nums.length?Math.min(...nums):'',max:nums.length?Math.max(...nums):'',
-      avg:nums.length?(nums.reduce((a,b)=>a+b,0)/nums.length).toFixed(2):'',
+      min:numStats?numStats.min:'',max:numStats?numStats.max:'',
+      avg:numStats?numStats.mean.toFixed(2):'',
       top:top?top[0]+' ×'+top[1]:''};
     lines.push(h+': '+st.type+'، مملوء '+st.filled+'/'+vals.length+'، فريد '+st.unique+
       (st.avg!==''?'، متوسط '+st.avg+' ('+st.min+'–'+st.max+')':'')+', الأشهر: '+st.top);
@@ -250,11 +241,11 @@ TOOLS['csv-sort-filter']=root=>csvTool(root,{
   run:(headers,rows,v)=>{
     let r=[...rows];
     if(v.op!=='none'){
-      const fc=+v.filterCol,fv=(v.filterVal||'').toLowerCase();
+      const fc=+v.filterCol,fv=Core.normalize.forSearch(v.filterVal||'');
       r=r.filter(row=>{const c=String(row[fc]??'');
         switch(v.op){
-          case 'contains':return c.toLowerCase().includes(fv);
-          case 'equals':return c.toLowerCase()===fv;
+          case 'contains':return Core.normalize.forSearch(c).includes(fv);
+          case 'equals':return Core.normalize.forSearch(c)===fv;
           case 'gt':return parseFloat(c)>parseFloat(fv);
           case 'lt':return parseFloat(c)<parseFloat(fv);
           case 'notempty':return c.trim()!=='';
@@ -263,7 +254,7 @@ TOOLS['csv-sort-filter']=root=>csvTool(root,{
     const sc=+v.sortCol;
     r.sort((a,b)=>{const x=a[sc]??'',y=b[sc]??'';
       const nx=parseFloat(x),ny=parseFloat(y);
-      const cmp=!isNaN(nx)&&!isNaN(ny)?nx-ny:String(x).localeCompare(String(y),'ar');
+      const cmp=!isNaN(nx)&&!isNaN(ny)?nx-ny:String(x).localeCompare(String(y),'ar',{numeric:true});
       return v.dir==='desc'?-cmp:cmp;});
     return{headers,rows:r,note:rows.length+' ← '+r.length+' صف بعد الفلترة والترتيب'};
   }});
@@ -388,6 +379,10 @@ TOOLS['csv-chart']=root=>{
     [labelSel,valueSel,typeSel].forEach(s=>s.querySelector('select').addEventListener('change',draw));
   }
   function draw(){
+    try{drawInner();}
+    catch(e){note.innerHTML='<span class="err">خطأ: '+H.esc(e.userMessage||e.message)+'</span>';}
+  }
+  function drawInner(){
     refreshCols();
     const{headers,rows}=data();
     const li=+H.val(labelSel),vi=+H.val(valueSel),type=H.val(typeSel);
@@ -522,16 +517,17 @@ TOOLS['json-to-csv']=root=>{
   root.append(drop,inp,note,out,H.resultActions(()=>result,'data.csv'));
   function run(){
     try{
-      const o=JSON.parse(H.val(inp));
+      const info=Core.parseJSON(H.val(inp),{detectDuplicates:true}),o=info.value;
       const arr=Array.isArray(o)?o:[o];
       const headers=[...new Set(arr.flatMap(r=>r&&typeof r==='object'?Object.keys(r):['value']))];
       const rows=arr.map(r=>headers.map(h=>{
         const val=r&&typeof r==='object'?r[h]:r;
         return val===null||val===undefined?'':typeof val==='object'?JSON.stringify(val):String(val);}));
       result=serialize(headers,rows);
-      note.textContent=rows.length+' صف × '+headers.length+' عمود';
+      note.textContent=rows.length+' صف × '+headers.length+' عمود'+
+        (info.duplicateKeys.length?' — ⚠ مفاتيح JSON مكررة: '+[...new Set(info.duplicateKeys)].join(', '):'');
       out.innerHTML=tableHTML(headers,rows);
-    }catch(e){result='';note.innerHTML='<span class="err">JSON غير صالح: '+H.esc(e.message)+'</span>';out.innerHTML='';}
+    }catch(e){result='';note.innerHTML='<span class="err">'+H.esc(e.userMessage||e.message)+'</span>';out.innerHTML='';}
   }
   inp.querySelector('textarea').addEventListener('input',run);run();
 };
